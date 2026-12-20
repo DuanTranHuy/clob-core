@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b9f7b08bdb2ad5a5c8e56ace009f34f914b3d5e752e22a900b1a8905087bc06f # shrinks to ops = [Place { account: 0, side: Sell, kind: Limit, tif: Gtc, price: 1, qty: 1 }]

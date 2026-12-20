@@ -1,0 +1,28 @@
+[package]
+name = "clob-engine-core"
+version = "0.1.1"
+description = "Deterministic matching core and settlement batch builder for the CLOB engine."
+license = "Apache-2.0"
+authors = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+publish = false
+
+[lib]
+# Criterion owns `cargo bench`; the libtest bench harness rejects its flags.
+bench = false
+
+[dependencies]
+clob-primitives = { workspace = true, features = ["std"] }
+crc32fast = { workspace = true }
+scale-codec = { workspace = true, features = ["std"] }
+sha3 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "matching"
+harness = false

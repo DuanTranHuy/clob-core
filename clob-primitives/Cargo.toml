@@ -1,0 +1,21 @@
+[package]
+name = "clob-primitives"
+version = "0.1.0"
+description = "Wire types and pure batch validation shared by an on-chain CLOB pallet and its matching engine."
+license = "Apache-2.0"
+authors = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+publish = false
+
+[dependencies]
+scale-codec = { workspace = true, features = ["max-encoded-len"] }
+scale-info = { workspace = true }
+
+[features]
+default = ["std"]
+std = ["scale-codec/std", "scale-info/std"]
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }

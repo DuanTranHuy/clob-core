@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5515efb6663d5d82e35b7e9d9a043caa58bbf130cd8fc1637b885d7f0fd6102c # shrinks to specs = [Spec { fills: [(1, 1, 1)], answers: 0, reset: false }, Spec { fills: [], answers: 0, reset: false }], last_batch_id = 0, last_seq = 0, start = Index(6148914691236517206), next_batch_id = 1, max_deltas = 12, max_withdrawals = 2

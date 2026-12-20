@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to `clob-engine-core` are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.1] - 2026-12-19
+
+Faster and smaller, with the same results: `state_hash` and snapshot bytes are unchanged,
+and a 0.1.0 snapshot decodes. The `matching` bench went from 1.04 to 1.38 million orders
+per second on one core of an Apple M2 Pro.
+
+### Changed
+
+- A balance update walks the map once instead of twice, and a zero amount walks nothing.
+- An account's nonce window is one sorted `Vec` instead of a `BTreeSet`: one allocation of
+  at most 2 KiB per account. It encodes as before.
+- `encode_snapshot` encodes the state once and hashes it in place; it used to encode it a
+  second time for the state hash.
+- An accepted order allocates its output list once.
+- `decode_snapshot` refuses a nonce window that is not strictly ascending. `encode_snapshot`
+  never wrote one.
+
+### Added
+
+- `examples/scale_probe.rs`: throughput, allocations, live memory, snapshot time, and the
+  state hash on books of up to a million accounts.
+
+## [0.1.0] - 2026-12-18
+
+### Added
+
+- First release: `Engine` (matching, order controls, agent keys, amend, stop orders, chain
+  inputs), `BatchBuilder`, and snapshot encoding (`encode_snapshot`, `decode_snapshot`,
+  `SNAPSHOT_VERSION` 7).
+- Doc comments on every public item, and a crate-level `Engine::apply` example.
+
+### Changed
+
+- The core does no I/O. The write-ahead journal moved out of the crate and is not part of
+  this release.
+- Items no other crate uses are crate-private now: `Book::insert`, `remove`, `best`, and
+  `clear`; `BookKey`; the `Balances` mutators; `NonceWindow` and `NONCE_WINDOW`;
+  `MAX_AGENTS` and `MAX_AGENT_TTL_MS`; `BPS_DENOMINATOR`; `Fill::buyer_fee`,
+  `seller_fee`, and `deltas`; `Engine::open_order_count`; and in `hash`, `keccak256`,
+  `leaf_hash`, `merkle_root`, `root_of`, `LEAF_TAG`, and `NODE_TAG`.
