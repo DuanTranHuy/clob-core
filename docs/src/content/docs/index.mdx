@@ -11,15 +11,15 @@ You give it ordered records. It gives you fills, acknowledgements, and settlemen
 It does no I/O, reads no clock, and uses no randomness. The same records always give the
 same state, byte for byte, on any machine.
 
-```text
-records in order
-       |
-       v
- Engine::apply ---> outputs (fills, acks, cancels)
-       |
-       +---> BatchBuilder ---> net settlement batches
-       +---> encode_snapshot ---> bytes you store
-```
+<pre class="mermaid">{`
+flowchart TD
+  A["records in order"] --> B["Engine::apply"]
+  B --> C["outputs (fills, acks, cancels)"]
+  B --> D["BatchBuilder"]
+  D --> E["net settlement batches"]
+  B --> F["encode_snapshot"]
+  F --> G["bytes you store"]
+`}</pre>
 
 ## Two crates
 
@@ -43,8 +43,10 @@ machine: run it on one thread and feed it one record at a time.
 
 ## Where to go next
 
-- [Quickstart](/quickstart/): list a market, fund two accounts, and cross two orders.
-- [Concepts](/concepts/): determinism, where the core sits in a system, orders, and units.
-- [Guides](/guides/): the apply loop, snapshots and recovery, settlement, and chain inputs.
-- [Reference](/reference/): every input, output, reject reason, error, and limit.
-- [Performance and memory](/performance/): measured throughput and what grows with use.
+<CardGrid>
+  <LinkCard title="Quickstart" description="List a market, fund two accounts, and cross two orders." href="/quickstart/" />
+  <LinkCard title="Concepts" description="Determinism, where the core sits in a system, orders, and units." href="/concepts/" />
+  <LinkCard title="Guides" description="The apply loop, snapshots and recovery, settlement, and chain inputs." href="/guides/" />
+  <LinkCard title="Reference" description="Every input, output, reject reason, error, and limit." href="/reference/" />
+  <LinkCard title="Performance and memory" description="Measured throughput and what grows with use." href="/performance/" />
+</CardGrid>

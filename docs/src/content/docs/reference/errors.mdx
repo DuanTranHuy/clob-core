@@ -10,8 +10,12 @@ sidebar:
 `Engine::apply` returns `Err(CoreError)` when a record cannot be applied. Every variant
 means the records disagree with the engine's state, or the engine has a bug.
 
-An `Err` is fatal. Stop applying records and alert. A replay gives the same error at the
+<Aside type="danger" title="An Err is fatal">
+
+Stop applying records and alert. A replay gives the same error at the
 same `seq`, and the state after an `Err` is unspecified.
+
+</Aside>
 
 | Error | Meaning |
 | --- | --- |

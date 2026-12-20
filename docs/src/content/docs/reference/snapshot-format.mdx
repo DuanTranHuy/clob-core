@@ -7,12 +7,12 @@ sidebar:
 
 ## Layout
 
-```text
-"CLOBSNAP"            8 bytes   magic (SNAPSHOT_MAGIC)
-SNAPSHOT_VERSION      4 bytes   u32, little endian
-crc32(body)           4 bytes   u32, little endian
-body                  the rest  SCALE encoding of Snapshot
-```
+| Offset | Field | Size | Encoding |
+| --- | --- | --- | --- |
+| 0 | `"CLOBSNAP"` | 8 bytes | magic (`SNAPSHOT_MAGIC`) |
+| 8 | `SNAPSHOT_VERSION` | 4 bytes | u32, little endian |
+| 12 | `crc32(body)` | 4 bytes | u32, little endian |
+| 16 | body | the rest | SCALE encoding of `Snapshot` |
 
 The body is the SCALE encoding of:
 
