@@ -78,9 +78,14 @@ the `.mdx` files under `docs/src/content/docs/`.
 ```bash
 cd docs
 npm install
-npm run dev      # http://localhost:4321/clob-core/
-npm run build    # static site in docs/dist/
+npm run dev      # http://localhost:4321/
+npm run build    # the production build; needs Node 24.22 or a newer 24.x
 ```
+
+CI publishes the site to Cloudflare Workers from `main` once the repository holds the
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. The repository variable
+`DOCS_SITE_URL` names a custom domain; without it the site uses the account's `workers.dev`
+address.
 
 ## Develop
 

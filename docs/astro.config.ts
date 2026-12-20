@@ -4,20 +4,20 @@ import nimbus, {
   defineConfig as defineNimbusConfig,
 } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
+import cloudflare from "@astrojs/cloudflare";
+
+// The address readers use. The deploy job sets DOCS_SITE_URL; a local build
+// has no public address and names the dev server.
+const site = process.env.DOCS_SITE_URL ?? "http://localhost:4321";
 
 const nimbusConfig = defineNimbusConfig({
-  // The address readers use, without the base path below. Change both when the
-  // site moves to another host.
-  site: "https://duantranhuy.github.io",
+  site,
   title: "clob-core",
   description:
     "A deterministic central limit order book core in Rust: matching, settlement batches, and snapshots, with no I/O.",
   locale: "en",
   github: "https://github.com/DuanTranHuy/clob-core",
   socialImageAlt: "clob-core documentation preview",
-  // A project site on github.io does not own the domain root, where agents
-  // look for discovery files. Remove this once the site has its own domain.
-  agents: { discovery: false },
   // The home page leads the sidebar; every other page joins it automatically.
   sidebar: {
     items: ["index", { autogenerate: { collection: "docs" } }],
@@ -25,10 +25,10 @@ const nimbusConfig = defineNimbusConfig({
 });
 
 export default defineConfig({
-  // GitHub Pages serves a project site under its repository name.
-  base: "/clob-core",
   // nimbus:adapter
   output: "static",
+  adapter: cloudflare({ prerenderEnvironment: "node", imageService: "compile" }),
+  session: false,
   // Tailwind v4 via its Vite plugin (the integration Astro recommends for
   // Tailwind v4 — replaces the PostCSS plugin, which doesn't build under
   // Astro 7's Vite 8 bundler).

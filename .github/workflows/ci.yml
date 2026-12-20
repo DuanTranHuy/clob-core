@@ -45,6 +45,11 @@ jobs:
     defaults:
       run:
         working-directory: docs
+    env:
+      CF_SEND_TELEMETRY: "false"
+      # The site goes live only from main, and only once the repository holds both
+      # Cloudflare secrets.
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       # The full history gives each page its "last updated" date.
       - uses: actions/checkout@v4
@@ -57,5 +62,35 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - name: Install
         run: npm ci
+      # Pages carry their public address. The repository variable DOCS_SITE_URL names it;
+      # without one, the site is at the account's workers.dev name.
+      - name: Find the site address
+        if: env.PUBLISH == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SITE: ${{ vars.DOCS_SITE_URL }}
+        run: |
+          if [ -z "$SITE" ]; then
+            subdomain=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" |
+              jq -er '.result.subdomain') || {
+              echo "::error::Could not read the workers.dev name. Set the repository variable DOCS_SITE_URL."
+              exit 1
+            }
+            SITE="https://clob-core-docs.$subdomain.workers.dev"
+          fi
+          echo "DOCS_SITE_URL=${SITE%/}" >> "$GITHUB_ENV"
+      - name: Check
+        run: npx astro check
       - name: Build and lint
         run: npm run build && npm run lint:docs
+      # Checks the build as a deploy would, with no credentials.
+      - name: Dry run
+        run: npx cf deploy --prebuilt --dry-run
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        run: npx cf deploy --prebuilt
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
