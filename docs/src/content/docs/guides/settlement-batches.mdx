@@ -34,11 +34,13 @@ builder.settled(chain_last_batch_id, chain_last_seq)?;
   the same batches.
 - `settled` drops the records the chain has finalised.
 
-:::caution
+<Aside type="caution" title="Build only durable records">
+
 Call `build` only once every observed record is durable. If the chain settled a batch
 over a record that a crash then lost, the journal would end before the chain's last
 settled seq.
-:::
+
+</Aside>
 
 ## What a batch holds
 

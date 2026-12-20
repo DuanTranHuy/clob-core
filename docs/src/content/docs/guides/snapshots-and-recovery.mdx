@@ -22,11 +22,13 @@ fn save(engine: &Engine) -> (u64, Vec<u8>) {
 `encode_snapshot` encodes the state once and hashes it in place. The bytes hold the seq,
 the state hash, and the state. See [Snapshot format](/reference/snapshot-format/).
 
-:::caution
+<Aside type="caution" title="Snapshots cost time">
+
 A snapshot costs time in proportion to the state, and so does cloning the engine. Do
 neither on the thread that matches if latency matters. See
 [Performance and memory](/performance/).
-:::
+
+</Aside>
 
 ## Restore
 
@@ -67,6 +69,10 @@ with it. `snapshot_version(&bytes)` reads the version without decoding the rest.
 
 ## The fill cap
 
+<Aside type="caution" title="Keep the fill cap fixed">
+
 `FillCap` changes matching results, so it must stay the same for the life of a journal.
 It is not part of the snapshot. Store it beside your records, and set it with
 `Engine::with_fill_cap` every time you build an engine.
+
+</Aside>

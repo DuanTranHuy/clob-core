@@ -59,8 +59,12 @@ replay reproduces the same sequence and the cursor counts them.
 block's ledger plus that block's ledger-changing events before `Unfrozen`. It is not the
 ledger at the end of the block.
 
+<Aside type="caution" title="Not the end-of-block ledger">
+
 A deposit or a market listing later in the same block follows as its own record and
 applies on top. An end-of-block ledger would count it twice.
+
+</Aside>
 
 The ledger must be strictly sorted by `(account, asset)`, or `apply` returns
 `CoreError::InvalidLedger`.

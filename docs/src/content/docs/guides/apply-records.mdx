@@ -53,12 +53,26 @@ fn handle(
 
 ## Why this order
 
-1. **Sequence first.** The engine refuses a `seq` that is not `last_seq + 1`
-   (`CoreError::SeqGap`) and a timestamp before the last one (`CoreError::TimeWentBack`).
-2. **Store before you apply.** If the process dies after applying a record it never
-   stored, the replay ends one record short and every later `seq` is wrong.
-3. **Publish after you store.** Tell a user their order was accepted only once the record
-   that accepted it cannot be lost.
+<Steps>
+  <Step title="Sequence first">
+
+  The engine refuses a `seq` that is not `last_seq + 1`
+  (`CoreError::SeqGap`) and a timestamp before the last one (`CoreError::TimeWentBack`).
+
+  </Step>
+  <Step title="Store before you apply">
+
+  If the process dies after applying a record it never
+  stored, the replay ends one record short and every later `seq` is wrong.
+
+  </Step>
+  <Step title="Publish after you store">
+
+  Tell a user their order was accepted only once the record
+  that accepted it cannot be lost.
+
+  </Step>
+</Steps>
 
 ## Run triggered stops
 
@@ -88,5 +102,9 @@ The engine exposes read-only views for an API or for checks:
 | `last_seq()`, `last_timestamp()` | The last record applied. |
 | `state_hash()` | Keccak-256 of the whole state. |
 
+<Aside type="tip" title="Hash at checkpoints">
+
 `state_hash()` encodes the whole state, so it costs time in proportion to it. Call it at
 checkpoints, not on every record.
+
+</Aside>

@@ -37,7 +37,12 @@ hashes mean equal state.
 A rejected order is not an error. It is an output, `OrderRejected`, and the engine carries
 on.
 
-An `Err` from `apply` is different. It means the records do not fit the state, or the
-engine has a bug. Treat it as fatal: stop applying records and alert. A replay gives the
-same error at the same `seq`, and the state after an `Err` is unspecified. See
-[Errors](/reference/errors/).
+An `Err` from `apply` is different.
+
+<Aside type="danger" title="An Err from apply is fatal">
+
+It means the records do not fit the state, or the engine has a bug. Treat it as fatal:
+stop applying records and alert. A replay gives the same error at the same `seq`, and the
+state after an `Err` is unspecified. See [Errors](/reference/errors/).
+
+</Aside>

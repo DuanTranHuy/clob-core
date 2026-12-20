@@ -47,5 +47,10 @@ index. Two things grow with use, by design.
 ## Snapshots and clones
 
 A snapshot or a clone of the engine costs time in proportion to the state. In the probe
-above, a snapshot took 73 to 483 ms and a clone 13 to 120 ms. Do not do either on the
-thread that matches if latency matters.
+above, a snapshot took 73 to 483 ms and a clone 13 to 120 ms.
+
+<Aside type="caution">
+
+Do not take a snapshot or a clone on the thread that matches if latency matters.
+
+</Aside>
