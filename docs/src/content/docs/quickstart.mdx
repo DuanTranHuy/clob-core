@@ -1,0 +1,142 @@
+---
+title: Quickstart
+description: Add the crates to a project, list a market, fund two accounts, and cross two orders.
+sidebar:
+  order: 1
+---
+
+By the end you will have a program that matches two orders, restores a snapshot, and
+builds a settlement batch.
+
+## Prerequisites
+
+- A Rust toolchain with Cargo. The repository pins its own in `rust-toolchain.toml`.
+
+## Steps
+
+1. **Create a project**
+
+   ```sh
+   cargo new clob-demo
+   cd clob-demo
+   ```
+
+2. **Add the crates**
+
+   Depend on a release tag in `Cargo.toml`:
+
+   ```toml title="Cargo.toml"
+   [dependencies]
+   clob-engine-core = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+   clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+   ```
+
+3. **Write the program**
+
+   Replace `src/main.rs`:
+
+   ```rust title="src/main.rs"
+   use clob_engine_core::{
+       decode_snapshot, encode_snapshot, AccountId, BatchBuilder, BatchLimits, Engine, Input,
+       OrderKind, Output, PlaceOrder, Record, Side, Signer, TimeInForce,
+   };
+   use clob_primitives::{AssetKind, MarketConfig};
+
+   fn main() {
+       let (maker, taker) = (AccountId([1; 20]), AccountId([2; 20]));
+       let config = MarketConfig {
+           base: AssetKind::Asset(1),
+           quote: AssetKind::Native,
+           tick_size: 10,
+           lot_size: 100,
+           maker_fee_bps: 10,
+           taker_fee_bps: 20,
+           enabled: true,
+           band_up_bps: 0,
+           band_down_bps: 0,
+           max_open_orders: 100,
+       };
+       let order = |account, side, nonce| PlaceOrder {
+           account,
+           market: 0,
+           side,
+           kind: OrderKind::Limit,
+           tif: TimeInForce::Gtc,
+           price_ticks: 50,
+           qty_lots: 2,
+           nonce,
+           expiry: u64::MAX,
+           signer: Signer::Account,
+       };
+       let inputs = [
+           Input::TreasurySet { account: AccountId([9; 20]) },
+           Input::FeeAccountSet { account: AccountId([8; 20]) },
+           Input::MarketCreated {
+               id: 0,
+               config,
+               initial_price_ticks: 50,
+               base_amount: 1,
+               quote_amount: 1,
+               base_credited: 0,
+               quote_credited: 0,
+           },
+           Input::Deposited { who: maker, asset: config.base, amount: 1_000 },
+           Input::Deposited { who: taker, asset: config.quote, amount: 10_000 },
+           Input::PlaceOrder(order(maker, Side::Sell, 1)),
+           Input::PlaceOrder(order(taker, Side::Buy, 1)),
+       ];
+
+       let mut engine = Engine::default();
+       let mut builder = BatchBuilder::new(engine.epoch(), 0, 0);
+       for (seq, input) in (1..).zip(inputs) {
+           let record = Record { seq, timestamp: 1_000 + seq, input };
+           // An `Err` here is fatal: stop applying records and alert.
+           let outputs = engine.apply(&record).expect("the records are valid");
+           builder.observe(&record, &outputs).expect("the records are in order");
+           for output in &outputs {
+               if let Output::Fill(fill) = output {
+                   println!("fill: {} lots at {} ticks", fill.qty_lots, fill.price_ticks);
+               }
+           }
+       }
+
+       // A snapshot restores the same state, checked by its hash.
+       let bytes = encode_snapshot(&engine);
+       let restored = decode_snapshot(&bytes, engine.last_seq()).expect("the bytes are intact");
+       assert_eq!(restored.engine.state_hash(), engine.state_hash());
+       println!("snapshot: {} bytes at seq {}", bytes.len(), restored.seq);
+
+       // One batch nets the seven records for the chain.
+       let limits = BatchLimits { max_deltas: 10_000, max_withdrawals: 100 };
+       let batches = builder.build(limits).expect("the records fit");
+       for batch in &batches {
+           println!(
+               "batch {}: records {} to {}, {} deltas",
+               batch.batch_id,
+               batch.seq_start,
+               batch.seq_end,
+               batch.deltas.len()
+           );
+       }
+   }
+   ```
+
+4. **Run it**
+
+   ```sh
+   cargo run
+   ```
+
+## You should see
+
+```text
+fill: 2 lots at 50 ticks
+snapshot: 584 bytes at seq 7
+batch 1: records 1 to 7, 6 deltas
+```
+
+The buy crossed the resting sell, so two lots traded at the maker's price of 50 ticks.
+
+## Next step
+
+[Apply records](/guides/apply-records/): the loop every service around the core runs.

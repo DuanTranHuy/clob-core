@@ -149,7 +149,7 @@ let restored = decode_snapshot(&bytes, engine.last_seq()).expect("the bytes are 
 assert_eq!(restored.engine.state_hash(), engine.state_hash());
 
 // One batch nets the seven records for the chain.
-let limits = BatchLimits { max_deltas: 1_000, max_withdrawals: 100 };
+let limits = BatchLimits { max_deltas: 10_000, max_withdrawals: 100 };
 let batches = builder.build(limits).expect("the records fit");
 assert_eq!(batches.len(), 1);
 assert_eq!((batches[0].seq_start, batches[0].seq_end), (1, 7));

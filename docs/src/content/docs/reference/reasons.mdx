@@ -1,0 +1,51 @@
+---
+title: Reject and cancel reasons
+description: Why an order was refused, and why an open order was removed.
+sidebar:
+  order: 3
+---
+
+The variant names are wire codes. Renaming one is a wire change.
+
+## `RejectReason`
+
+For an order, the checks run in this order, after the signer check.
+
+| Reason | Meaning |
+| --- | --- |
+| `NonceReused` | The nonce was used before, or is below the account's nonce window. |
+| `Expired` | `timestamp >= expiry`. |
+| `NotActive` | The exchange is draining or frozen. |
+| `UnknownMarket` | No market has the given id. |
+| `MarketDisabled` | The market is disabled and takes no new orders or stops. |
+| `FeeAccountUnset` | No fee account is set, so fees would have nowhere to go. |
+| `InvalidOrder` | Zero quantity, a limit order with price 0, a market order with a price, or a post-only market order. |
+| `Overflow` | The order's amounts do not fit in `u128`. |
+| `InsufficientBalance` | The available balance does not cover what the order locks. A market buy needs some quote. |
+| `WouldCross` | A post-only order would trade on arrival. |
+| `PriceOutOfBand` | The limit price is outside the market's price band around the reference price. |
+| `TooManyOpenOrders` | The account already holds the market's maximum number of open orders. |
+| `FokNotFilled` | A fill-or-kill order could not be filled completely. |
+
+Agent, amend, and stop inputs add these:
+
+| Reason | Meaning |
+| --- | --- |
+| `UnknownAgent` | The account has no grant for the agent that signed, or an agent tried to revoke a key other than its own. |
+| `AgentExpired` | The grant expired: `timestamp >= expiry`. |
+| `TooManyAgents` | The account already holds 4 live grants. |
+| `InvalidAgentExpiry` | An approval's expiry is not after the record's timestamp, or is more than 30 days after it. |
+| `UnknownOrder` | An amend names no resting order of the account in that market. |
+| `StopWouldTrigger` | The market's reference price already satisfies the stop's trigger. |
+
+## `CancelReason`
+
+| Reason | Meaning |
+| --- | --- |
+| `User` | The owner cancelled it. |
+| `Unfilled` | An IOC or market order: the rest does not rest. |
+| `FillLimit` | The order reached the engine's fill cap with more crossing liquidity left. |
+| `Withdraw` | Cancelled to free funds for a withdraw request. |
+| `Emergency` | Cancelled because the owner emergency-withdrew the locked asset. |
+| `SelfTrade` | Self-trade prevention removed the resting order. |
+| `StopRejected` | A stop failed a check after it was placed. |

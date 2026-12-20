@@ -1,0 +1,92 @@
+---
+title: Apply records
+description: The loop every service around the core runs, with the order of steps that keeps it safe.
+sidebar:
+  order: 1
+---
+
+A `Record` is one input with its place in the order of events:
+
+```rust
+pub struct Record {
+    pub seq: Seq,
+    pub timestamp: Timestamp,
+    pub input: Input,
+}
+```
+
+- `seq` starts at 1 and rises by exactly one.
+- `timestamp` is Unix milliseconds and never goes back.
+- `input` is a user action, a chain event, or `RunTriggeredStop`. See
+  [Inputs](/reference/inputs/).
+
+## The loop
+
+```rust
+use clob_engine_core::{BatchBuilder, Engine, Input, Output, Record};
+
+fn handle(
+    engine: &mut Engine,
+    builder: &mut BatchBuilder,
+    input: Input,
+    now_ms: u64,
+) -> Vec<Output> {
+    // 1. Sequence: one order for every input.
+    let record = Record {
+        seq: engine.last_seq() + 1,
+        timestamp: now_ms.max(engine.last_timestamp()),
+        input,
+    };
+
+    // 2. Store the record durably here, before applying it.
+
+    // 3. Apply. An `Err` is fatal: stop and alert.
+    let outputs = engine.apply(&record).expect("the records fit the state");
+
+    // 4. Hand the record and its outputs to the batch builder.
+    builder.observe(&record, &outputs).expect("the records are in order");
+
+    // 5. Publish the outputs: acknowledgements and market data.
+    outputs
+}
+```
+
+## Why this order
+
+1. **Sequence first.** The engine refuses a `seq` that is not `last_seq + 1`
+   (`CoreError::SeqGap`) and a timestamp before the last one (`CoreError::TimeWentBack`).
+2. **Store before you apply.** If the process dies after applying a record it never
+   stored, the replay ends one record short and every later `seq` is wrong.
+3. **Publish after you store.** Tell a user their order was accepted only once the record
+   that accepted it cannot be lost.
+
+## Run triggered stops
+
+A fill can trigger stop orders. They wait in a queue, and each runs as its own record:
+
+```rust
+while engine.has_triggered() {
+    // Append one `Input::RunTriggeredStop` record through the same loop.
+}
+```
+
+Run them in bounded turns between other records, so a long chain of triggers never holds
+up cancels and new orders. `Engine::triggered_len()` gives the queue length.
+
+## Read the state
+
+The engine exposes read-only views for an API or for checks:
+
+| Method | Returns |
+| --- | --- |
+| `balance(&account, asset)` | The account's available and locked balance of one asset. |
+| `order(id)`, `open_orders()` | One open order, or all of them. |
+| `market(id)`, `markets()` | One market with its book, or all of them. |
+| `stop(id)` | One pending or queued stop. |
+| `agents_of(&account)` | The account's agent grants. |
+| `mode()`, `epoch()` | The exchange mode and the current epoch. |
+| `last_seq()`, `last_timestamp()` | The last record applied. |
+| `state_hash()` | Keccak-256 of the whole state. |
+
+`state_hash()` encodes the whole state, so it costs time in proportion to it. Call it at
+checkpoints, not on every record.

@@ -1,9 +1,43 @@
-# clob-core
+<p align="center">
+  <img src="docs/public/logo.svg" alt="An order book ladder: three ask levels above three bid levels" width="96" height="96">
+</p>
+
+<h1 align="center">clob-core</h1>
+
+<p align="center">
+  <strong>A deterministic central limit order book core in Rust.</strong><br>
+  Matching, settlement batches, and snapshots. No I/O, no clock, no randomness.
+</p>
+
+<p align="center">
+  <a href="docs/src/content/docs/quickstart.mdx">Quickstart</a> ·
+  <a href="docs/src/content/docs">Documentation</a> ·
+  <a href="clob-engine-core/README.md">Engine</a> ·
+  <a href="clob-engine-core/CHANGELOG.md">Changelog</a>
+</p>
 
 A deterministic central limit order book (CLOB) core in Rust: price-time matching with
 order controls, agent keys, amends, and stop orders, plus settlement batch building and
 snapshot encoding. It does no I/O, reads no clock, and uses no randomness, so the caller
 owns storage, networking, signatures, and the chain.
+
+```text
+records in order
+       |
+       v
+ Engine::apply ---> outputs (fills, acks, cancels)
+       |
+       +---> BatchBuilder ---> net settlement batches
+       +---> encode_snapshot ---> bytes you store
+```
+
+- **Deterministic.** The same records give the same state and the same state hash, on any
+  machine.
+- **Complete order entry.** Limit and market orders, four times in force, self-trade
+  prevention, price bands, amends, stop orders, and agent keys.
+- **Fast.** About 1.38 million orders per second on one core of an Apple M2 Pro in the
+  `matching` bench; see the engine's README for the method.
+- **Small surface.** One call changes the state: `Engine::apply(&Record)`.
 
 | Crate | What it is |
 | --- | --- |
@@ -35,6 +69,18 @@ clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.
 A runtime that needs `no_std` takes `clob-primitives` with `default-features = false`.
 
 See the crate docs (`cargo doc --open`) for an `Engine::apply` example.
+
+## Documentation
+
+The docs site is in `docs/`, a [Nimbus](https://nimbus-docs.com/) project. Its pages are
+the `.mdx` files under `docs/src/content/docs/`.
+
+```bash
+cd docs
+npm install
+npm run dev      # http://localhost:4321/clob-core/
+npm run build    # static site in docs/dist/
+```
 
 ## Develop
 

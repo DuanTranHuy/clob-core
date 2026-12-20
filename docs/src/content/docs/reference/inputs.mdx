@@ -1,0 +1,86 @@
+---
+title: Inputs
+description: Every input a record can carry, by source.
+sidebar:
+  order: 1
+---
+
+`Input` is what the core reacts to. Variants are only ever appended, because a variant's
+index is the stored format of a record.
+
+## User inputs
+
+The caller checks each signature and passes the recovered account and a `Signer`.
+
+| Input | What it does |
+| --- | --- |
+| `PlaceOrder` | Places a limit or market order. |
+| `CancelOrder` | Cancels one order or stop, by engine id or by the nonce it was placed with. Uses no nonce. |
+| `CancelAll` | Cancels all of an account's open orders, in one market or in every market. |
+| `Amend` | Changes the price or remaining quantity of a resting order. |
+| `PlaceStop` | Places a stop-limit or stop-market order. |
+| `ApproveAgent` | Approves an agent key for an account. Only the wallet may sign it. |
+| `RevokeAgent` | Removes an agent grant. Signed by the account, or by that agent itself. |
+
+### `PlaceOrder`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `account` | `AccountId` | The 20-byte account the signature recovered to. |
+| `market` | `MarketId` | The market to trade in. |
+| `side` | `Side` | `Buy` or `Sell` of the base asset. |
+| `kind` | `OrderKind` | `Limit` or `Market`. |
+| `tif` | `TimeInForce` | `Gtc`, `Ioc`, `PostOnly`, or `Fok`. |
+| `price_ticks` | `u64` | The limit price. Exactly 0 for a market order, never 0 for a limit order. |
+| `qty_lots` | `u64` | The quantity, never 0. |
+| `nonce` | `u64` | Replay protection, consumed on placement. |
+| `expiry` | `Timestamp` | Unix milliseconds. The order may be placed while `timestamp < expiry`. A resting order does not expire. |
+| `signer` | `Signer` | `Account` or `Agent(id)`. Not part of the signed message. |
+
+The fields are those of the EIP-712 `Order`, in the same order and as signed.
+
+## The engine's own input
+
+| Input | What it does |
+| --- | --- |
+| `RunTriggeredStop` | Runs the triggered stop at the head of the queue as an order. With an empty queue, or while the exchange is not active, it changes nothing. |
+
+## Chain inputs
+
+These mirror events from finalised blocks.
+
+| Input | What it does |
+| --- | --- |
+| `TreasurySet` | Sets the treasury account. |
+| `FeeAccountSet` | Sets the account that receives fees. |
+| `MarketCreated` | Lists a treasury-funded market and credits the treasury with the funding. |
+| `MarketUpdated` | Changes a market's fees, bands, limits, or `enabled` flag. Its assets and units may not change. |
+| `Deposited` | Credits an account with a deposit. |
+| `WithdrawRequested` | An account asked to withdraw. The engine answers with the amount it can pay. |
+| `Withdrawn` | The chain paid out a request the engine answered with a non-zero amount. |
+| `WithdrawFailed` | The chain's payout failed and the funds went back to the ledger. |
+| `ModeChanged` | The exchange mode changed. |
+| `EmergencyWithdrawn` | While frozen, an account withdrew its whole balance of an asset directly on chain. |
+| `Unfrozen` | Starts a new epoch from the chain's ledger. |
+
+## Chain inputs the core ignores
+
+| Input | Why it is recorded |
+| --- | --- |
+| `WithdrawRejected` | The chain rejected a request (a zero answer settled). |
+| `BatchSettled` | A batch settled on chain. |
+
+They change no state. They are records so that a replay reproduces them.
+
+## The block marker
+
+| Input | What it does |
+| --- | --- |
+| `ChainBlock` | Marks finalised block `number`. Exactly `inputs` chain inputs of that block follow it. |
+
+See [Follow the chain](/guides/follow-the-chain/).
+
+## Tell them apart
+
+`Input::is_chain()` is true for the chain inputs a `ChainBlock` marker counts. It is false
+for user inputs, for `RunTriggeredStop`, and for the marker itself.

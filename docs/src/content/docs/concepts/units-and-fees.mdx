@@ -1,0 +1,48 @@
+---
+title: Units and fees
+description: Ticks, lots, how a trade moves base and quote, and how fees round.
+sidebar:
+  order: 4
+---
+
+## Ticks and lots
+
+Prices and quantities are whole numbers of a market's units, set in its `MarketConfig`.
+
+| Value | Type | Meaning |
+| --- | --- | --- |
+| Price | `u64` ticks | One tick is `tick_size` quote units per lot. |
+| Quantity | `u64` lots | One lot is `lot_size` base units. |
+
+A trade of `q` lots at `p` ticks moves:
+
+- `q * lot_size` base units, and
+- `p * q * tick_size` quote units.
+
+The helpers `base_units`, `quote_units`, and `fee` compute these with checked arithmetic
+and return `None` on overflow.
+
+## Fees
+
+Each side pays its fee in the asset it receives: the buyer in base, the seller in quote.
+
+```text
+fee = ceil(amount * bps / 10_000)
+```
+
+Rounding up favours the exchange. Because a fee comes out of what the payer receives, an
+order never locks more than its own cost.
+
+`maker_fee_bps` and `taker_fee_bps` on `MarketConfig` set the two rates. Both fees of a
+fill go to the fee account.
+
+## A worked example
+
+With `tick_size` 10, `lot_size` 100, and a taker fee of 20 bps, a taker buys 2 lots at 50
+ticks:
+
+- Base moved: `2 * 100` = 200 base units.
+- Quote moved: `50 * 2 * 10` = 1000 quote units.
+- Taker fee, paid in base: `ceil(200 * 20 / 10_000)` = 1 base unit.
+
+The buyer receives 199 base units and pays 1000 quote units.

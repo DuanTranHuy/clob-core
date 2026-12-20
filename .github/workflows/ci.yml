@@ -39,3 +39,23 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Bench builds
         run: cargo bench --locked --workspace --no-run
+
+  docs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      # The full history gives each page its "last updated" date.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Build and lint
+        run: npm run build && npm run lint:docs

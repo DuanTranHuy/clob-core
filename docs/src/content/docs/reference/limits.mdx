@@ -1,0 +1,37 @@
+---
+title: Limits
+description: The fixed and configurable bounds of the core.
+sidebar:
+  order: 5
+---
+
+| Limit | Value | Set by |
+| --- | --- | --- |
+| Fills one incoming order may make | 1 to 1024, default 1024 | `FillCap`, bounded by `MAX_FILLS_PER_ORDER` |
+| Nonces remembered per account | 256 | Fixed |
+| Agent keys per account | 4 | Fixed |
+| Longest agent grant | 30 days | Fixed |
+| Open orders per account and market | `max_open_orders` | `MarketConfig` |
+| Price band above and below the reference price | `band_up_bps`, `band_down_bps`; 0 is off | `MarketConfig` |
+| Records scanned past the returned batches per `window` call | 4096 | `CATCH_UP_RECORDS` |
+
+## The fill cap
+
+The fill cap changes matching results, so keep it fixed for the life of a journal and
+store it beside the records. It is not part of a snapshot.
+
+A trade's id is `seq * MAX_FILLS_PER_ORDER + index`, which is why the cap cannot exceed
+1024.
+
+`FillCap::max_deltas()` is the most balances one record can change: `2 * cap + 4`.
+
+## Sizes
+
+| Type | Size |
+| --- | --- |
+| `AccountId` | 20 bytes |
+| `AgentId` | 32 bytes, the Keccak-256 hash of the agent key |
+| `AgentKey` | 65 bytes |
+| `Seq`, `OrderId`, `BatchId`, `WithdrawId`, `Timestamp` | `u64` |
+| `MarketId`, `Epoch` | `u32` |
+| Amounts | `u128` |

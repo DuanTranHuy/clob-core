@@ -1,0 +1,101 @@
+---
+title: Settlement batches
+description: Net fills and withdraw answers into batches the chain can settle.
+sidebar:
+  order: 3
+---
+
+The engine trades off chain. `BatchBuilder` turns what happened into `Batch` values for
+the chain: one net balance change per account and asset, plus the answers to withdraw
+requests.
+
+## Observe, build, settle
+
+```rust
+use clob_engine_core::{BatchBuilder, BatchLimits};
+
+// After a restart: the chain's last settled batch id and seq.
+let mut builder = BatchBuilder::new(engine.epoch(), last_batch_id, last_seq);
+
+// For every applied record, in order.
+builder.observe(&record, &outputs)?;
+
+// When every observed record is durable.
+let limits = BatchLimits { max_deltas: 10_000, max_withdrawals: 100 };
+let batches = builder.build(limits)?;
+
+// When the chain has finalised a batch.
+builder.settled(chain_last_batch_id, chain_last_seq)?;
+```
+
+- `observe` takes each applied record with its outputs. It refuses a record out of order
+  with `BatchError::SeqGap`.
+- `build` does not consume records. Until `settled` drops them, calling it again rebuilds
+  the same batches.
+- `settled` drops the records the chain has finalised.
+
+:::caution
+Call `build` only once every observed record is durable. If the chain settled a batch
+over a record that a crash then lost, the journal would end before the chain's last
+settled seq.
+:::
+
+## What a batch holds
+
+| Field | Meaning |
+| --- | --- |
+| `epoch`, `batch_id` | The epoch and the batch's number in it. |
+| `seq_start`, `seq_end` | The range of records the batch covers. |
+| `deltas` | Net balance changes, strictly sorted, non-zero, and summing to zero per asset. |
+| `withdrawals` | Answers to withdraw requests. |
+| `inputs_root` | Merkle root over the batch's records. |
+| `fills_root` | Merkle root over the batch's fills. |
+
+`clob_primitives::check_shape` checks these rules, and the chain can run the same check.
+See [Merkle roots](/reference/merkle-roots/).
+
+## Limits
+
+`BatchLimits` carries the chain's caps on one batch. A batch is cut before the record that
+would push it past a limit. One record that alone exceeds a limit is
+`BatchError::RecordTooLarge`.
+
+`FillCap::max_deltas()` gives the most balances one record can change: `2 * cap + 4`,
+which is 2052 with the default cap of 1024. Keep `max_deltas` at or above it.
+
+## Build from the best block
+
+`settled` moves only with finality. To build sooner, call `build_from` with the best
+block's values:
+
+```rust
+let batches = builder.build_from(best_last_batch_id + 1, best_last_seq + 1, limits)?;
+```
+
+It covers the pending records from that seq on. A reorg changes only where the next build
+starts, and drops no record early.
+
+| Start | Result |
+| --- | --- |
+| Below `next_seq()` | `BatchError::StartSettled`: your view of the chain is older than the builder's. A benign race. |
+| The next unobserved record | Builds nothing. |
+| Past the next unobserved record | `BatchError::StartBeyondJournal`. |
+
+## A long backlog
+
+`build` assembles every pending batch. After a long outage that can be a lot of work.
+`window`, `window_while`, and `window_through` return only the first batches, with a
+bounded amount of work per call. Each call scans at most `CATCH_UP_RECORDS` (4096)
+records beyond the batches it returns.
+
+## Epoch resets
+
+An `Unfrozen` input starts a new epoch and the engine emits `EpochReset`. The builder then
+drops the fills and withdraw answers of every pending record, because they can no longer
+settle, but keeps the records: the next batch must still cover their `seq` range.
+
+## Back-pressure
+
+The builder holds every record until `settled` drops it, and it has no cap of its own.
+If the chain stops settling, slow or stop intake. `pending()` gives the number of records
+held.
