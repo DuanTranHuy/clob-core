@@ -282,7 +282,6 @@ async function render() {
 			theme: "base",
 			themeVariables,
 			flowchart: {
-				htmlLabels: true,
 				useMaxWidth: true,
 				curve: "linear",
 			},
