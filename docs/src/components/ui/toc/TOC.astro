@@ -7,6 +7,8 @@
 import { cn } from "@/lib/cn";
 import type { HTMLAttributes } from "astro/types";
 import type { TOCItem } from "@cloudflare/nimbus-docs/types";
+import { uiFor } from "@/lib/i18n";
+const t = uiFor(Astro.url.pathname);
 
 interface Props extends HTMLAttributes<"div"> {
   headings: TOCItem[];
@@ -19,8 +21,8 @@ const headings = allHeadings.filter((h) => h.slug);
 
 {headings.length > 0 && (
   <div data-slot="toc" data-nb-toc class={cn("toc-container", className)} {...attrs}>
-    <h2 class="mb-2 text-sm font-semibold text-foreground">On this page</h2>
-    <nav aria-label="Table of contents" class="relative">
+    <h2 class="mb-2 text-sm font-semibold text-foreground">{t("onThisPage")}</h2>
+    <nav aria-label={t("tableOfContents")} class="relative">
       <svg
         data-nb-toc-rail
         aria-hidden="true"

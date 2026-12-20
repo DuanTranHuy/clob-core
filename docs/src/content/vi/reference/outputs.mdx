@@ -1,0 +1,75 @@
+---
+title: Outputs
+description: Mọi sự kiện core phát ra khi áp dụng một record.
+sidebar:
+  order: 2
+---
+
+`apply` trả về các sự kiện của một record, theo đúng thứ tự xảy ra. Một record tạo ra
+không hoặc nhiều output.
+
+## Lệnh
+
+| Output | Ý nghĩa |
+| --- | --- |
+| `OrderAccepted` | Lệnh qua các bước kiểm tra và tiền của nó đã bị khóa. Khớp lệnh diễn ra tiếp theo. Nó mang `order_id` do core gán và `nonce` mà lệnh được ký. |
+| `OrderRejected` | Một lệnh, hoặc một stop lúc đặt, không qua một bước kiểm tra. Không có gì đổi ngoại trừ nonce của nó, sau bước kiểm tra signer. |
+| `Fill` | Một giao dịch giữa lệnh đang chờ và lệnh đến. |
+| `OrderRested` | Phần chưa khớp của một lệnh đã chấp nhận giờ nằm trong sổ lệnh. |
+| `OrderCancelled` | Một lệnh đang mở, hoặc phần chưa khớp của lệnh mới, bị gỡ và khóa của nó được giải phóng. |
+| `CancelRejected` | Không có lệnh mở nào khớp với yêu cầu hủy, nonce của một cancel-all đã dùng, hoặc agent signer không có grant còn hiệu lực. |
+| `CancelledAll` | Một cancel-all đã gỡ `count` lệnh đang mở của account. |
+
+Id của một lệnh là `seq` của record đã đặt nó.
+
+## Amend
+
+| Output | Ý nghĩa |
+| --- | --- |
+| `Amended` | Amend có hiệu lực. `kept_priority` là true khi giảm tại chỗ. Nếu không, lệnh đi qua khớp lệnh lại, và các fill cùng `OrderRested` của nó theo sau như với lệnh mới. |
+| `AmendRejected` | Amend bị từ chối. Lệnh không đổi. |
+
+## Stop
+
+| Output | Ý nghĩa |
+| --- | --- |
+| `StopPlaced` | Stop đang chờ và giữ khóa của nó. |
+| `StopCancelled` | Một stop đang chờ hoặc trong hàng đợi đã mất và khóa của nó được giải phóng: chủ sở hữu hủy nó, hoặc core hủy để giải phóng tiền. |
+| `StopRejected` | Một stop đang chờ hoặc trong hàng đợi không qua một bước kiểm tra sau khi được đặt, nên nó mất và khóa của nó được giải phóng. |
+| `StopTriggered` | Một stop đã kích hoạt qua các bước kiểm tra và giờ chạy như một lệnh với cùng id và nonce. `OrderAccepted` của nó theo sau. |
+
+Một `PlaceStop` bị từ chối là `OrderRejected`, không phải `StopRejected`.
+
+## Agent
+
+| Output | Ý nghĩa |
+| --- | --- |
+| `AgentApproved` | Account đã duyệt agent đến `expiry`, hoặc thay hạn của nó. |
+| `AgentRevoked` | Account không còn grant cho agent. |
+| `AgentRejected` | Một lần duyệt hoặc một lần thu hồi bị từ chối. |
+
+## Rút tiền và epoch
+
+| Output | Ý nghĩa |
+| --- | --- |
+| `WithdrawAnswered` | Phản hồi cho một yêu cầu rút tiền, dành cho batch kế tiếp. `paid == 0` là từ chối yêu cầu. |
+| `EpochReset` | Một epoch mới bắt đầu: mọi lệnh đang mở và thay đổi chưa quyết toán đều mất. |
+
+## `Fill`
+
+Một fill giao dịch ở giá của maker. Mỗi khoản phí được trả bằng asset mà người trả nhận về.
+
+| Trường | Kiểu | Ý nghĩa |
+| --- | --- | --- |
+| `market` | `MarketId` | Market nơi giao dịch xảy ra. |
+| `base`, `quote` | `AssetKind` | Các asset của market. |
+| `maker_order`, `taker_order` | `OrderId` | Lệnh đang chờ và lệnh đến. |
+| `maker`, `taker` | `AccountId` | Chủ sở hữu của chúng. |
+| `taker_side` | `Side` | Phía của lệnh đến. |
+| `price_ticks` | `u64` | Giá limit của maker. |
+| `qty_lots` | `u64` | Số lượng đã giao dịch. |
+| `base_amount`, `quote_amount` | `u128` | Số lượng đã giao dịch trước phí. |
+| `maker_fee`, `taker_fee` | `u128` | Phí của mỗi bên, bằng asset mà bên đó nhận. |
+| `fee_account` | `AccountId` | Account nhận cả hai khoản phí. |
+
+`Fill::buyer()` và `Fill::seller()` trả về hai bên theo vai trò.

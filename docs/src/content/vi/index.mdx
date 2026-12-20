@@ -1,0 +1,53 @@
+---
+title: clob-core
+description: Core sổ lệnh giới hạn trung tâm (CLOB) tất định viết bằng Rust. Core khớp lệnh, dựng batch quyết toán và mã hóa snapshot, không có I/O.
+sidebar:
+  label: Giới thiệu
+---
+
+Một engine khớp lệnh tất định cho sổ lệnh giới hạn trung tâm (CLOB), viết bằng Rust.
+Bạn đưa vào các record có thứ tự. Engine trả về các lệnh khớp (fill), xác nhận (ack) và
+batch quyết toán.
+
+Core không có I/O, không đọc đồng hồ và không dùng số ngẫu nhiên. Cùng một chuỗi record
+luôn cho cùng một state, giống nhau từng byte, trên mọi máy.
+
+<pre class="mermaid">{`
+flowchart TD
+  A["record theo thứ tự"] --> B["Engine::apply"]
+  B --> C["output (fill, ack, hủy lệnh)"]
+  B --> D["BatchBuilder"]
+  D --> E["batch quyết toán đã bù trừ"]
+  B --> F["encode_snapshot"]
+  F --> G["byte bạn lưu lại"]
+`}</pre>
+
+## Hai crate
+
+| Crate | Là gì |
+| --- | --- |
+| `clob-engine-core` | Engine khớp lệnh, bộ dựng batch quyết toán và mã hóa snapshot. |
+| `clob-primitives` | Các kiểu dữ liệu wire (market, asset, batch quyết toán) và kiểm tra batch thuần. Crate này là `no_std` khi không bật feature `std`. |
+
+## Core làm gì, và bạn cần mang gì
+
+| Core làm | Bạn cung cấp |
+| --- | --- |
+| Khớp lệnh ưu tiên giá-thời gian trên số market bất kỳ | Kiểm tra chữ ký (core chỉ thấy một `Signer`) |
+| Sổ cái số dư: tiền khả dụng và tiền bị khóa theo từng tài khoản và asset | Lưu trữ: journal các record và file snapshot |
+| Kiểm soát lệnh, cấp quyền cho agent, sửa lệnh (amend) và lệnh stop | Sắp thứ tự: `seq` và `timestamp` của mỗi record |
+| Bù trừ các fill và kết quả rút tiền thành batch quyết toán | Mạng: một API phía trước, và một chain hoặc sổ cái khác phía sau |
+| Byte snapshot kèm version, checksum và state hash | Lưu ký: core chỉ theo dõi số dư, không giữ tiền |
+
+Thư viện không có code `unsafe`, không có thread và không có async. Một engine là một
+state machine: chạy nó trên một thread và đưa vào từng record một.
+
+## Đọc tiếp
+
+<CardGrid>
+  <LinkCard title="Bắt đầu nhanh" description="Tạo một market, nạp tiền cho hai tài khoản và cho hai lệnh khớp nhau." href="/vi/quickstart/" />
+  <LinkCard title="Khái niệm" description="Tính tất định, vị trí của core trong hệ thống, lệnh và đơn vị." href="/vi/concepts/" />
+  <LinkCard title="Hướng dẫn" description="Vòng lặp apply, snapshot và khôi phục, quyết toán và input từ chain." href="/vi/guides/" />
+  <LinkCard title="Tham chiếu" description="Mọi input, output, lý do từ chối, lỗi và giới hạn." href="/vi/reference/" />
+  <LinkCard title="Hiệu năng và bộ nhớ" description="Thông lượng đã đo và những thứ tăng dần khi sử dụng." href="/vi/performance/" />
+</CardGrid>

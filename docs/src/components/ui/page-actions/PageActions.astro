@@ -3,6 +3,8 @@ import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { withBase } from "@cloudflare/nimbus-docs/runtime";
 import { cn } from "@/lib/cn";
 import type { HTMLAttributes } from "astro/types";
+import { uiFor } from "@/lib/i18n";
+const t = uiFor(Astro.url.pathname);
 
 interface Props extends HTMLAttributes<"div"> {
   markdownUrl?: string;
@@ -42,7 +44,7 @@ const formattedDate = lastUpdated
     {lastUpdated && (
       <span class="inline-flex items-center gap-1.5 px-2 py-1 text-muted-foreground">
         <Icon name="ph:clock" class="w-3.5 h-3.5" />
-        <span class="sr-only sm:not-sr-only">Updated</span> <time datetime={lastUpdated.toISOString()}>{formattedDate}</time>
+        <span class="sr-only sm:not-sr-only">{t("updated")}</span> <time datetime={lastUpdated.toISOString()}>{formattedDate}</time>
       </span>
     )}
 
@@ -55,7 +57,7 @@ const formattedDate = lastUpdated
         <button type="button" data-nb-page-actions-copy class={baseBtn}>
           <Icon name="ph:copy" class="w-3.5 h-3.5" data-nb-page-actions-copy-icon />
           <Icon name="ph:check" class="hidden w-3.5 h-3.5 text-success" data-nb-page-actions-check-icon />
-          <span data-nb-page-actions-label aria-live="polite">Copy page</span>
+          <span data-nb-page-actions-label aria-live="polite">{t("copyPage")}</span>
         </button>
 
         <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
@@ -64,7 +66,7 @@ const formattedDate = lastUpdated
           href={resolvedMarkdownUrl}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="View as Markdown"
+          aria-label={t("viewAsMarkdown")}
           class={baseBtn}
         >
           <Icon name="ph:markdown-logo" class="w-3.5 h-3.5" />

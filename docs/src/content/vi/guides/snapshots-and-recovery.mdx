@@ -1,0 +1,78 @@
+---
+title: Snapshot và khôi phục
+description: Lưu state của engine, và restart bằng cách chỉ replay các record sau snapshot.
+sidebar:
+  order: 2
+---
+
+Không có snapshot, mỗi lần restart phải replay mọi record từ record đầu tiên. Snapshot cho phép
+chỉ replay phần đuôi.
+
+## Tạo snapshot
+
+```rust
+use clob_engine_core::{encode_snapshot, Engine};
+
+fn save(engine: &Engine) -> (u64, Vec<u8>) {
+    // Store the bytes under the seq they were taken at.
+    (engine.last_seq(), encode_snapshot(engine))
+}
+```
+
+`encode_snapshot` encode state một lần và hash ngay tại chỗ. Các byte chứa seq,
+state hash và state. Xem [Định dạng snapshot](/vi/reference/snapshot-format/).
+
+<Aside type="caution" title="Snapshot tốn thời gian">
+
+Snapshot tốn thời gian tỉ lệ với kích thước state, clone engine cũng vậy. Nếu độ trễ quan trọng, đừng làm
+cả hai trên thread đang khớp lệnh. Xem
+[Hiệu năng và bộ nhớ](/vi/performance/).
+
+</Aside>
+
+## Khôi phục
+
+```rust
+use clob_engine_core::{decode_snapshot, Engine, FillCap, Record};
+
+fn restore(bytes: &[u8], seq: u64, fill_cap: FillCap, tail: &[Record]) -> Engine {
+    let snapshot = decode_snapshot(bytes, seq).expect("the snapshot is intact");
+    // The fill cap is configuration, not state: set it again.
+    let mut engine = snapshot.engine.with_fill_cap(fill_cap);
+    for record in tail {
+        engine.apply(record).expect("the records fit the state");
+    }
+    engine
+}
+```
+
+- `seq` là seq bạn đã dùng để lưu các byte. `decode_snapshot` từ chối các byte được tạo ở
+  seq khác.
+- `tail` là mọi record đã lưu có seq cao hơn, theo đúng thứ tự.
+- Đưa cùng phần đuôi đó vào một `BatchBuilder` mới. Xem
+  [Batch quyết toán](/vi/guides/settlement-batches/).
+
+## `decode_snapshot` kiểm tra gì
+
+Nó trả về lỗi nếu bất kỳ điều nào sau đây thất bại:
+
+- magic bytes và version;
+- CRC-32 của body;
+- seq so với seq bạn truyền vào;
+- state hash, tính lại từ state đã decode.
+
+## Phiên bản
+
+Các byte do `SNAPSHOT_VERSION` khác ghi ra sẽ bị từ chối, và không có bộ chuyển đổi. Các record
+trước snapshot đó cũng không decode được, vì định dạng record thay đổi cùng nó.
+`snapshot_version(&bytes)` đọc version mà không decode phần còn lại.
+
+## Fill cap
+
+<Aside type="caution" title="Giữ fill cap cố định">
+
+`FillCap` làm đổi kết quả khớp lệnh, nên nó phải giữ nguyên trong suốt vòng đời của một journal.
+Nó không nằm trong snapshot. Hãy lưu nó cạnh các record, và đặt nó bằng
+`Engine::with_fill_cap` mỗi khi bạn dựng một engine.
+
+</Aside>

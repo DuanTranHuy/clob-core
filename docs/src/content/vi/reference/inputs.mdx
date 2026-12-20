@@ -1,0 +1,86 @@
+---
+title: Inputs
+description: Mọi input mà một record có thể mang, theo nguồn.
+sidebar:
+  order: 1
+---
+
+`Input` là thứ core phản ứng với. Các variant chỉ được thêm vào cuối, vì chỉ số của một variant
+chính là định dạng lưu trữ của record.
+
+## Input của người dùng
+
+Caller kiểm tra từng chữ ký và truyền vào account đã khôi phục cùng một `Signer`.
+
+| Input | Tác dụng |
+| --- | --- |
+| `PlaceOrder` | Đặt một lệnh limit hoặc market. |
+| `CancelOrder` | Hủy một lệnh hoặc stop, theo id của engine hoặc theo nonce lúc đặt. Không dùng nonce. |
+| `CancelAll` | Hủy mọi lệnh đang mở của một account, trong một market hoặc trong mọi market. |
+| `Amend` | Đổi giá hoặc số lượng còn lại của một lệnh đang chờ. |
+| `PlaceStop` | Đặt một lệnh stop-limit hoặc stop-market. |
+| `ApproveAgent` | Duyệt một agent key cho một account. Chỉ wallet được ký. |
+| `RevokeAgent` | Gỡ một agent grant. Do account ký, hoặc do chính agent đó ký. |
+
+### `PlaceOrder`
+
+| Trường | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `account` | `AccountId` | Account 20 byte mà chữ ký khôi phục ra. |
+| `market` | `MarketId` | Market để giao dịch. |
+| `side` | `Side` | `Buy` hoặc `Sell` asset base. |
+| `kind` | `OrderKind` | `Limit` hoặc `Market`. |
+| `tif` | `TimeInForce` | `Gtc`, `Ioc`, `PostOnly` hoặc `Fok`. |
+| `price_ticks` | `u64` | Giá limit. Đúng bằng 0 với lệnh market, không bao giờ bằng 0 với lệnh limit. |
+| `qty_lots` | `u64` | Số lượng, không bao giờ bằng 0. |
+| `nonce` | `u64` | Chống replay, được tiêu thụ khi đặt lệnh. |
+| `expiry` | `Timestamp` | Unix milliseconds. Lệnh có thể được đặt khi `timestamp < expiry`. Lệnh đang chờ trong sổ không hết hạn. |
+| `signer` | `Signer` | `Account` hoặc `Agent(id)`. Không thuộc thông điệp được ký. |
+
+Các trường giống với `Order` của EIP-712, cùng thứ tự và như khi được ký.
+
+## Input riêng của engine
+
+| Input | Tác dụng |
+| --- | --- |
+| `RunTriggeredStop` | Chạy lệnh stop đã kích hoạt ở đầu hàng đợi như một lệnh. Nếu hàng đợi rỗng, hoặc khi sàn không ở trạng thái active, nó không đổi gì. |
+
+## Chain input
+
+Chúng phản chiếu các sự kiện từ block đã finalise.
+
+| Input | Tác dụng |
+| --- | --- |
+| `TreasurySet` | Đặt treasury account. |
+| `FeeAccountSet` | Đặt account nhận phí. |
+| `MarketCreated` | Niêm yết một market do treasury cấp vốn và ghi có funding cho treasury. |
+| `MarketUpdated` | Đổi phí, band, giới hạn hoặc cờ `enabled` của một market. Asset và đơn vị của nó không được đổi. |
+| `Deposited` | Ghi có cho một account một khoản nạp. |
+| `WithdrawRequested` | Một account yêu cầu rút tiền. Engine trả lời bằng số tiền nó có thể chi trả. |
+| `Withdrawn` | Chain đã chi trả một yêu cầu mà engine trả lời bằng số tiền khác 0. |
+| `WithdrawFailed` | Việc chi trả của chain thất bại và tiền được trả về ledger. |
+| `ModeChanged` | Chế độ của sàn đã đổi. |
+| `EmergencyWithdrawn` | Khi sàn bị đóng băng, một account rút toàn bộ số dư một asset trực tiếp trên chain. |
+| `Unfrozen` | Bắt đầu một epoch mới từ ledger của chain. |
+
+## Chain input mà core bỏ qua
+
+| Input | Vì sao được ghi lại |
+| --- | --- |
+| `WithdrawRejected` | Chain đã từ chối một yêu cầu (một phản hồi bằng 0 đã được quyết toán). |
+| `BatchSettled` | Một batch đã được quyết toán trên chain. |
+
+Chúng không đổi state. Chúng là record để replay tái tạo được chúng.
+
+## Block marker
+
+| Input | Tác dụng |
+| --- | --- |
+| `ChainBlock` | Đánh dấu block đã finalise `number`. Đúng `inputs` chain input của block đó theo sau. |
+
+Xem [Theo dõi chain](/vi/guides/follow-the-chain/).
+
+## Phân biệt chúng
+
+`Input::is_chain()` là true với các chain input mà một marker `ChainBlock` đếm. Nó là false
+với input của người dùng, với `RunTriggeredStop`, và với chính marker.

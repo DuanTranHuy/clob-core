@@ -1,0 +1,47 @@
+---
+title: Đơn vị và phí
+description: Tick, lot, cách một giao dịch di chuyển base và quote, và cách làm tròn phí.
+sidebar:
+  order: 4
+---
+
+## Tick và lot
+
+Giá và số lượng là số nguyên của các đơn vị của market, được đặt trong `MarketConfig`.
+
+| Giá trị | Kiểu | Ý nghĩa |
+| --- | --- | --- |
+| Giá | `u64` tick | Một tick là `tick_size` đơn vị quote cho mỗi lot. |
+| Số lượng | `u64` lot | Một lot là `lot_size` đơn vị base. |
+
+Một giao dịch `q` lot ở giá `p` tick di chuyển:
+
+- `q * lot_size` đơn vị base, và
+- `p * q * tick_size` đơn vị quote.
+
+Các hàm hỗ trợ `base_units`, `quote_units` và `fee` tính các giá trị này bằng phép tính có
+kiểm tra tràn và trả về `None` khi bị tràn.
+
+## Phí
+
+Mỗi bên trả phí bằng asset mà mình nhận: người mua trả bằng base, người bán trả bằng quote.
+
+```text
+fee = ceil(amount * bps / 10_000)
+```
+
+Làm tròn lên có lợi cho sàn. Vì phí được trừ từ phần người trả nhận về, một lệnh không bao
+giờ khóa nhiều hơn chi phí của chính nó.
+
+`maker_fee_bps` và `taker_fee_bps` trong `MarketConfig` đặt hai mức phí. Cả hai khoản phí
+của một fill đều chuyển vào tài khoản phí.
+
+## Ví dụ cụ thể
+
+Với `tick_size` 10, `lot_size` 100 và phí taker 20 bps, một taker mua 2 lot ở giá 50 tick:
+
+- Base di chuyển: `2 * 100` = 200 đơn vị base.
+- Quote di chuyển: `50 * 2 * 10` = 1000 đơn vị quote.
+- Phí taker, trả bằng base: `ceil(200 * 20 / 10_000)` = 1 đơn vị base.
+
+Người mua nhận 199 đơn vị base và trả 1000 đơn vị quote.
