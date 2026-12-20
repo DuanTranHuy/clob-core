@@ -5,12 +5,14 @@ import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
 import { cn } from "@/lib/cn";
 import { shortcuts } from "@/lib/shortcuts";
 import type { HTMLAttributes } from "astro/types";
+import { uiFor } from "@/lib/i18n";
+const t = uiFor(Astro.url.pathname);
 
 interface Props extends HTMLAttributes<"div"> {
   placeholder?: string;
 }
 
-const { class: className, placeholder = "Filter…", ...attrs } = Astro.props;
+const { class: className, placeholder = t("filterPlaceholder"), ...attrs } = Astro.props;
 const key = shortcuts.filterSidebar;
 ---
 

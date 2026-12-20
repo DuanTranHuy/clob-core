@@ -1,0 +1,84 @@
+---
+title: Lệnh và kiểm soát
+description: Các loại lệnh, time in force, chống tự khớp, dải giá, sửa lệnh, lệnh stop và agent key.
+sidebar:
+  order: 3
+---
+
+## Các loại lệnh
+
+| Loại | Hành vi |
+| --- | --- |
+| `OrderKind::Limit` | Khớp tại `price_ticks` hoặc giá tốt hơn. Phần chưa khớp đi theo time in force. |
+| `OrderKind::Market` | Có giá 0 và không có bảo vệ giá. Lệnh ăn các mức giá đối ứng tốt nhất và không bao giờ nằm chờ trên sổ. Lệnh market mua chỉ tiêu tối đa số quote khả dụng của người mua. |
+
+## Time in force
+
+| Giá trị | Hành vi |
+| --- | --- |
+| `TimeInForce::Gtc` | Good till cancelled (có hiệu lực đến khi hủy): phần chưa khớp được đặt lên sổ lệnh. |
+| `TimeInForce::Ioc` | Immediate or cancel (khớp ngay hoặc hủy): phần chưa khớp bị hủy. |
+| `TimeInForce::PostOnly` | Chỉ nằm chờ, không ăn lệnh: bị từ chối với `WouldCross` nếu sẽ khớp ngay khi vào sổ. |
+| `TimeInForce::Fok` | Fill or kill (khớp hết hoặc hủy): khớp hoàn toàn ngay khi vào sổ, nếu không sẽ bị từ chối với `FokNotFilled`. Không bao giờ nằm chờ. |
+
+Giao dịch xảy ra ở giá của maker, tức giá của lệnh đã nằm sẵn trên sổ.
+
+## Các cơ chế kiểm soát
+
+- **Chống tự khớp (self-trade prevention)** luôn bật. Khi một lệnh đến gặp lệnh đang chờ
+  của cùng tài khoản, lệnh đang chờ bị hủy với lý do `SelfTrade` và hai lệnh không khớp
+  với nhau.
+- **Dải giá (price band)** giới hạn giá limit được lệch bao xa so với giá tham chiếu của
+  market. `band_up_bps` và `band_down_bps` trong `MarketConfig` đặt từng phía, và giá trị 0
+  sẽ tắt phía đó. Lệnh nằm ngoài dải bị từ chối với `PriceOutOfBand`.
+- **Giới hạn số lệnh mở.** `max_open_orders` trong `MarketConfig` giới hạn số lệnh đang mở
+  mà một tài khoản có trong một market. Lệnh tiếp theo bị từ chối với `TooManyOpenOrders`.
+- **Giới hạn số fill.** Một lệnh đến tạo tối đa `FillCap` fill, mặc định 1024. Phần chưa
+  khớp bị hủy với lý do `FillLimit`.
+
+## Nonces
+
+Mỗi lệnh, stop, amend, cancel-all và thao tác của agent đều mang một `nonce`. Core nhớ 256
+nonce cao nhất mà mỗi tài khoản đã dùng. Một nonce là mới nếu nó không nằm trong cửa sổ đó
+và, khi cửa sổ đã đầy, lớn hơn phần tử thấp nhất. Nonce bị dùng lại sẽ bị từ chối với
+`NonceReused`.
+
+Một `CancelOrder` đơn lẻ không dùng nonce: replay nó sẽ không còn gì để hủy.
+
+## Sửa lệnh (Amend)
+
+`Amend` đổi giá hoặc số lượng còn lại của một lệnh đang chờ, xác định bằng nonce mà lệnh
+được đặt.
+
+- Giữ nguyên giá và giảm số lượng thì lệnh giữ nguyên vị trí trong hàng đợi.
+- Mọi thay đổi khác đưa lệnh qua khớp lệnh lại như một taker, và lệnh mất vị trí.
+
+## Lệnh stop
+
+Lệnh stop nằm ngoài sổ lệnh cho đến khi market khớp tại `trigger_ticks` hoặc vượt qua nó:
+từ mức đó trở lên với lệnh mua, từ mức đó trở xuống với lệnh bán.
+
+- Tiền của lệnh được khóa ngay khi đặt.
+- Chỉ các fill mới kích hoạt lệnh stop.
+- Lệnh stop được kích hoạt trở thành lệnh limit GTC (`StopKind::Limit`) hoặc lệnh market IOC
+  (`StopKind::Market`), giữ nguyên id và nonce.
+- Mỗi lệnh stop được kích hoạt chạy như một record riêng, `RunTriggeredStop`. Sequencer chèn
+  các record này vào giữa các record khác khi `Engine::has_triggered()` còn là true, nên một
+  chuỗi kích hoạt không bao giờ chặn các thao tác khác.
+
+## Agent key
+
+Một tài khoản có thể cấp quyền cho các agent key ký thay mình.
+
+- Tối đa 4 grant còn hiệu lực mỗi tài khoản, mỗi grant tối đa 30 ngày.
+- Agent ký được lệnh, stop, hủy lệnh và amend. Agent không bao giờ ký lệnh rút tiền.
+- Core không làm mật mã. Nó thấy `Signer::Account` hoặc `Signer::Agent(id)` và kiểm tra
+  tài khoản có grant còn hiệu lực cho agent đó.
+
+## Chế độ của sàn
+
+| Chế độ | Ý nghĩa |
+| --- | --- |
+| `EngineMode::Active` | Giao dịch bình thường. |
+| `EngineMode::Draining` | Không nhận lệnh mới. Hủy lệnh và rút tiền vẫn hoạt động. |
+| `EngineMode::Frozen` | Không giao dịch. Tài khoản rút tiền qua đường rút khẩn cấp cho đến khi `Unfrozen` mở một epoch mới. |

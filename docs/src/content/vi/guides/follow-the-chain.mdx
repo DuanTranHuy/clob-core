@@ -1,0 +1,70 @@
+---
+title: Theo dõi chain
+description: Đưa các sự kiện chain đã finalise vào engine, và tiếp tục từ đúng block sau khi restart.
+sidebar:
+  order: 4
+---
+
+Nạp tiền, rút tiền, niêm yết market và đổi chế độ đều diễn ra trên chain. Engine
+biết về chúng qua các chain input, chỉ lấy từ các block đã finalise.
+
+## Block marker
+
+Trước các chain input của một block, hãy gửi một marker:
+
+```rust
+Input::ChainBlock { number, hash, timestamp_ms, inputs }
+```
+
+`inputs` là số chain input của block đó sẽ theo sau. Các record của người dùng có thể xen kẽ giữa chúng.
+`Input::is_chain()` phân biệt chain input với các input còn lại.
+
+Engine giữ marker cuối làm cursor, `Engine::chain_cursor()`:
+
+```rust
+ChainCursor { number, hash, timestamp_ms, expected, seen }
+```
+
+## Các quy tắc
+
+- Trước marker đầu tiên chưa có cursor, và chain input được áp dụng mà không đếm.
+- Một marker cần cursor trước đó đã đủ (`seen == expected`). Nếu không, `apply`
+  trả về `CoreError::ChainBlockIncomplete`.
+- Một marker cần `number` cao hơn marker trước. Cho phép bỏ cách quãng. Nếu không, `apply`
+  trả về `CoreError::ChainBlockOutOfOrder`.
+- Mỗi chain input sau một marker tăng `seen`. Vượt `expected` một đơn vị là
+  `CoreError::UnexpectedChainInput`.
+
+## Tiếp tục sau khi restart
+
+Đọc cursor từ engine đã khôi phục:
+
+| Cursor | Tiếp tục tại |
+| --- | --- |
+| Không có | Block 1. |
+| Chưa đủ (`seen` nhỏ hơn `expected`) | `number` của cursor, bỏ qua `seen` input đầu tiên của nó, không gửi marker mới. |
+| Đã đủ | `number + 1`. |
+
+Vì cursor là một phần của state, nó quay lại cùng snapshot và lần replay. Watcher
+không cần store riêng.
+
+## Các input core ghi lại nhưng bỏ qua
+
+`WithdrawRejected` và `BatchSettled` không đổi state. Chúng vẫn là record, để
+replay tái tạo cùng một chuỗi và cursor đếm được chúng.
+
+## Unfreeze
+
+`Unfrozen` mang ledger của chain tại đúng sự kiện `Unfrozen`: ledger của
+block cha cộng các sự kiện làm đổi ledger của block đó trước `Unfrozen`. Đó không phải
+ledger ở cuối block.
+
+<Aside type="caution" title="Không phải ledger cuối block">
+
+Một khoản nạp hoặc một lần niêm yết market xuất hiện sau trong cùng block sẽ theo sau thành record riêng và
+được áp dụng chồng lên. Ledger cuối block sẽ đếm nó hai lần.
+
+</Aside>
+
+Ledger phải được sắp xếp chặt theo `(account, asset)`, nếu không `apply` trả về
+`CoreError::InvalidLedger`.

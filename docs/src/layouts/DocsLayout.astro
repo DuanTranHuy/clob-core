@@ -16,6 +16,8 @@ import Logo from "@/components/Logo.astro";
 import { config } from "virtual:nimbus/config";
 import { Banner } from "@/components/ui/banner";
 import { Sidebar, SidebarFilter } from "@/components/ui/sidebar";
+import { langOf, uiFor } from "@/lib/i18n";
+const t = uiFor(Astro.url.pathname);
 import { TOC, MobileTOC } from "@/components/ui/toc";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { Pagination } from "@/components/ui/pagination";
@@ -54,7 +56,7 @@ const versionAlternates = collection && entryId
 const currentSiblingUrl = versionAlternates?.canonical?.url
   ? withBase(versionAlternates.canonical.url, import.meta.env.BASE_URL)
   : null;
-const homeHref = withBase("/", import.meta.env.BASE_URL);
+const homeHref = withBase(langOf(Astro.url.pathname) === "vi" ? "/vi/" : "/", import.meta.env.BASE_URL);
 
 // Page-body attribute resolution:
 //   - If the user opted out via `searchable: false` (or `noindex: true`
@@ -173,7 +175,7 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
                   <div class="mt-8 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                     <a href={editUrl} class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors no-underline" target="_blank" rel="noopener">
                       <Icon name="ph:pencil-simple" class="w-3.5 h-3.5" />
-                      Edit this page
+                      {t("editPage")}
                     </a>
                   </div>
                 )}

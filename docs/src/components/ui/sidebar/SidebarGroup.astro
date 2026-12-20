@@ -13,6 +13,8 @@ import type { HTMLAttributes } from "astro/types";
 import SidebarGroupHeader from "./SidebarGroupHeader.astro";
 import SidebarLink from "./SidebarLink.astro";
 import type { SidebarItem, SidebarBadge } from "@cloudflare/nimbus-docs/types";
+import { uiFor } from "@/lib/i18n";
+const t = uiFor(Astro.url.pathname);
 
 interface Props extends HTMLAttributes<"details"> {
   label: string;
@@ -69,7 +71,7 @@ const isOpen = Boolean(hasActive || collapsed === false || collapsed === undefin
     {indexHref && (
       <li>
         <SidebarLink
-          label="Overview"
+          label={t("overview")}
           href={indexHref}
           isCurrent={indexIsCurrent}
           target={indexIsExternal ? "_blank" : undefined}

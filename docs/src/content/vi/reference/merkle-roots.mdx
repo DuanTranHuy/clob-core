@@ -1,0 +1,27 @@
+---
+title: Merkle roots
+description: Cách tính inputs_root và fills_root của một batch.
+sidebar:
+  order: 7
+---
+
+Mỗi batch mang hai root, để chain hoặc auditor kiểm tra được batch bao phủ những gì.
+
+| Root | Leaf |
+| --- | --- |
+| `inputs_root` | Các record của batch, theo thứ tự. |
+| `fills_root` | Các fill của batch, theo thứ tự. |
+
+## Cây
+
+Một cây Keccak-256 nhị phân:
+
+```text
+leaf  = keccak256(0x00 || SCALE(item))
+node  = keccak256(0x01 || left || right)
+```
+
+- Một node lẻ được đẩy lên nguyên vẹn.
+- Root của cây rỗng là 32 byte zero (`hash::EMPTY_ROOT`).
+
+Tag của leaf và node khác nhau, nên một leaf không bao giờ bị đọc nhầm thành node.

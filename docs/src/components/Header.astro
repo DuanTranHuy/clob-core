@@ -6,6 +6,8 @@ import { Button } from "./ui/button";
 import { LinkButton } from "./ui/link-button";
 import { ThemeToggle } from "./ui/theme-toggle";
 import SearchTrigger from "./ui/search/SearchTrigger.astro";
+import LanguageSwitcher from "./LanguageSwitcher.astro";
+import { langOf } from "@/lib/i18n";
 import { ShortcutsToggle } from "./ui/shortcuts";
 import { config } from "virtual:nimbus/config";
 import { getCollectionUrl, getSidebarSections, stripBase, withBase } from "@cloudflare/nimbus-docs/runtime";
@@ -56,7 +58,7 @@ const sections =
         })),
       ];
 const showSections = sections.length >= 2;
-const homeHref = withBase("/", import.meta.env.BASE_URL);
+const homeHref = withBase(langOf(currentSlug) === "vi" ? "/vi/" : "/", import.meta.env.BASE_URL);
 const resolveSectionHref = (href: string): string =>
   withBase(href, import.meta.env.BASE_URL);
 ---
@@ -111,6 +113,7 @@ const resolveSectionHref = (href: string): string =>
           <Icon name="ph:github-logo" class="w-4 h-4" />
         </LinkButton>
       )}
+      <LanguageSwitcher />
       <ThemeToggle />
       {showSidebar && (
         <Button

@@ -1,0 +1,41 @@
+---
+title: Giới hạn
+description: Các cận cố định và cấu hình được của core.
+sidebar:
+  order: 5
+---
+
+| Giới hạn | Giá trị | Đặt bởi |
+| --- | --- | --- |
+| Số fill mà một lệnh đến có thể tạo | 1 đến 1024, mặc định 1024 | `FillCap`, bị chặn bởi `MAX_FILLS_PER_ORDER` |
+| Số nonce được nhớ cho mỗi account | 256 | Cố định |
+| Số agent key cho mỗi account | 4 | Cố định |
+| Agent grant dài nhất | 30 ngày | Cố định |
+| Lệnh đang mở cho mỗi account và market | `max_open_orders` | `MarketConfig` |
+| Price band trên và dưới giá tham chiếu | `band_up_bps`, `band_down_bps`; 0 là tắt | `MarketConfig` |
+| Số record được quét vượt quá các batch trả về cho mỗi lần gọi `window` | 4096 | `CATCH_UP_RECORDS` |
+
+## Fill cap
+
+<Aside type="caution" title="Giữ cap cố định">
+
+Fill cap làm đổi kết quả khớp lệnh, nên hãy giữ nó cố định trong suốt vòng đời của một journal và
+lưu nó cạnh các record. Nó không nằm trong snapshot.
+
+</Aside>
+
+Id của một giao dịch là `seq * MAX_FILLS_PER_ORDER + index`, vì vậy cap không thể vượt quá
+1024.
+
+`FillCap::max_deltas()` là số số dư nhiều nhất một record có thể đổi: `2 * cap + 4`.
+
+## Kích thước
+
+| Kiểu | Kích thước |
+| --- | --- |
+| `AccountId` | 20 byte |
+| `AgentId` | 32 byte, hash Keccak-256 của agent key |
+| `AgentKey` | 65 byte |
+| `Seq`, `OrderId`, `BatchId`, `WithdrawId`, `Timestamp` | `u64` |
+| `MarketId`, `Epoch` | `u32` |
+| Số lượng (amount) | `u128` |
