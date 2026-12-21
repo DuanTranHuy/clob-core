@@ -1,0 +1,58 @@
+---
+title: Sổ lệnh
+description: Ai khớp với ai, và ở giá nào.
+sidebar:
+  order: 2
+---
+
+Sổ lệnh là danh sách những người đang chờ mua hoặc bán, mỗi người ra một giá. Khi có lệnh mới,
+engine dò danh sách đó để tìm người khớp được.
+
+Trang này đi theo một lệnh qua sổ. Nếu bạn chưa tạo giao dịch nào, hãy làm trang
+[Bắt đầu](/vi/start/) trước.
+
+## Có người đang chờ
+
+Ba người muốn bán:
+
+| Thứ tự | Người bán | Coin | Giá |
+| --- | --- | --- | --- |
+| 1 | Alice | 5 | 50 |
+| 2 | Carol | 3 | 51 |
+| 3 | Dan | 4 | 51 |
+
+Alice đứng đầu vì bán rẻ nhất. Carol và Dan cùng giá, nhưng Carol đến trước nên đứng trước Dan.
+
+Quy tắc chỉ có vậy: **giá tốt nhất trước, cùng giá thì ai đến trước được trước.** Với người
+mua, giá tốt nhất là giá cao nhất.
+
+## Có người đến mua
+
+Bob muốn mua 7 coin, trả cao nhất 51 mỗi coin. Engine đi từ đầu danh sách:
+
+1. Alice có 5 coin giá 50. Bob mua hết 5, trả 250.
+2. Bob còn thiếu 2. Người kế tiếp là Carol, giá 51. Bob mua 2 trong 3 coin của Carol, trả 102.
+3. Bob đã đủ 7 coin. Engine dừng lại.
+
+Bob trả tổng cộng 352. Sổ lệnh lúc này:
+
+| Thứ tự | Người bán | Coin | Giá |
+| --- | --- | --- | --- |
+| 1 | Carol | 1 | 51 |
+| 2 | Dan | 4 | 51 |
+
+Một lệnh tạo ra hai giao dịch, ở hai giá khác nhau. Mỗi giao dịch lấy giá của người đang chờ.
+
+## Nếu không khớp với ai
+
+Giả sử Bob chỉ trả 49. Không ai bán rẻ như vậy nên không có giao dịch. Lệnh của Bob vào bên mua
+của sổ và nằm chờ. Trong lúc chờ, tiền của Bob bị khóa.
+
+## Những từ bạn sẽ gặp
+
+- **Maker:** người có lệnh nằm chờ sẵn. Ở đây là Alice và Carol.
+- **Taker:** người có lệnh mới khớp vào. Ở đây là Bob.
+- **Fill:** một lần khớp. Lệnh của Bob có hai fill.
+- **Base và quote:** thứ được mua bán, và thứ dùng để tính giá. Ở đây là coin và tiền.
+
+Tiếp theo: [Lệnh và phí](/vi/orders-and-fees/) giới thiệu các loại lệnh khác.

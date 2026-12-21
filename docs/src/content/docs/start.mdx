@@ -1,0 +1,233 @@
+---
+title: Start
+description: Run a tiny exchange on your machine and make your first trade.
+sidebar:
+  order: 1
+---
+
+clob-core matches buy and sell orders. The best way to see what that means is to make a
+trade. You will open a small market, let Alice sell some coins to Bob, and watch their
+balances change after every step.
+
+It takes about five minutes. You need [Rust](https://rust-lang.org/tools/install/) installed.
+
+## Install
+
+Create a project:
+
+```sh
+cargo new clob-demo
+cd clob-demo
+```
+
+Add the library:
+
+```toml title="Cargo.toml"
+[dependencies]
+clob-engine-core = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+```
+
+Then save this file next to `main.rs`. It holds small helpers, so the steps below stay
+short. You do not need to read it now.
+
+<details>
+<summary>Show <code>src/demo.rs</code></summary>
+
+```rust title="src/demo.rs"
+#![allow(dead_code, unused_imports)]
+
+use clob_engine_core::{
+    AccountId, CancelOrder, CancelTarget, Engine, Input, OrderKind, Output, PlaceOrder, Record,
+    Signer, TimeInForce,
+};
+use clob_primitives::{AssetKind, MarketConfig};
+
+pub use clob_engine_core::Side::{self, Buy, Sell};
+
+pub const COIN: AssetKind = AssetKind::Asset(1);
+pub const CASH: AssetKind = AssetKind::Native;
+pub const ALICE: AccountId = AccountId([1; 20]);
+pub const BOB: AccountId = AccountId([2; 20]);
+
+/// Gives the input the next number, runs it, and prints any trade.
+pub fn send(engine: &mut Engine, input: Input) {
+    let seq = engine.last_seq() + 1;
+    let record = Record { seq, timestamp: seq, input };
+    for output in engine.apply(&record).expect("fatal: stop the engine") {
+        if let Output::Fill(fill) = output {
+            println!("traded {} coins at {}", fill.qty_lots, fill.price_ticks);
+        }
+    }
+}
+
+/// Prints what Alice and Bob have.
+pub fn show(engine: &Engine) {
+    for (name, account) in [("Alice", ALICE), ("Bob", BOB)] {
+        let coins = engine.balance(&account, COIN);
+        let cash = engine.balance(&account, CASH);
+        println!(
+            "{name}: {} coins free, {} locked, {} cash",
+            coins.available, coins.locked, cash.available
+        );
+    }
+}
+
+/// Lists one market: coins, priced in cash, with no fees.
+pub fn open_market(engine: &mut Engine) {
+    send(engine, Input::TreasurySet { account: AccountId([9; 20]) });
+    send(engine, Input::FeeAccountSet { account: AccountId([8; 20]) });
+    let config = MarketConfig {
+        base: COIN,
+        quote: CASH,
+        tick_size: 1,
+        lot_size: 1,
+        maker_fee_bps: 0,
+        taker_fee_bps: 0,
+        enabled: true,
+        band_up_bps: 0,
+        band_down_bps: 0,
+        max_open_orders: 100,
+    };
+    send(engine, Input::MarketCreated {
+        id: 0,
+        config,
+        initial_price_ticks: 50,
+        base_amount: 1,
+        quote_amount: 1,
+        base_credited: 0,
+        quote_credited: 0,
+    });
+}
+
+/// An order for `quantity` coins at `price` or better.
+pub fn order(account: AccountId, side: Side, quantity: u64, price: u64) -> Input {
+    Input::PlaceOrder(PlaceOrder {
+        account,
+        market: 0,
+        side,
+        kind: OrderKind::Limit,
+        tif: TimeInForce::Gtc,
+        price_ticks: price,
+        qty_lots: quantity,
+        nonce: 1,
+        expiry: u64::MAX,
+        signer: Signer::Account,
+    })
+}
+
+/// Cancels the account's order from this demo.
+pub fn cancel(account: AccountId) -> Input {
+    Input::CancelOrder(CancelOrder {
+        account,
+        market: 0,
+        target: CancelTarget::Nonce(1),
+        signer: Signer::Account,
+    })
+}
+```
+
+</details>
+
+## Open a market
+
+Replace `src/main.rs`. This starts an engine, opens a market, and gives Alice 10 coins and
+Bob 1,000 cash:
+
+```rust title="src/main.rs"
+mod demo;
+
+use clob_engine_core::{Engine, Input};
+use demo::*;
+
+fn main() {
+    let mut engine = Engine::default();
+    open_market(&mut engine);
+
+    send(&mut engine, Input::Deposited { who: ALICE, asset: COIN, amount: 10 });
+    send(&mut engine, Input::Deposited { who: BOB, asset: CASH, amount: 1_000 });
+    show(&engine);
+}
+```
+
+```sh
+cargo run
+```
+
+```text
+Alice: 10 coins free, 0 locked, 0 cash
+Bob: 0 coins free, 0 locked, 1000 cash
+```
+
+The deposits are made up. In a real exchange, you send one after the user's money arrives.
+
+## Place an order
+
+Alice wants to sell 5 coins for 50 cash each. Add this to the end of `main`, and run it again:
+
+```rust
+println!("\nAlice sells 5 at 50");
+send(&mut engine, order(ALICE, Sell, 5, 50));
+show(&engine);
+```
+
+```text
+Alice sells 5 at 50
+Alice: 5 coins free, 5 locked, 0 cash
+Bob: 0 coins free, 0 locked, 1000 cash
+```
+
+Nobody is buying yet, so her order waits. The 5 coins are now **locked**. They still belong
+to Alice, but she cannot sell them twice.
+
+## Make a trade
+
+Bob wants 2 coins and will pay up to 52 each. Add:
+
+```rust
+println!("\nBob buys 2, paying up to 52");
+send(&mut engine, order(BOB, Buy, 2, 52));
+show(&engine);
+```
+
+```text
+Bob buys 2, paying up to 52
+traded 2 coins at 50
+Alice: 5 coins free, 3 locked, 100 cash
+Bob: 2 coins free, 0 locked, 900 cash
+```
+
+They traded. Notice two things:
+
+- **The price is 50, not 52.** The order that was waiting sets the price, so Bob paid less
+  than his limit.
+- **Alice's order is still open.** She sold 2 of her 5 coins. The other 3 stay locked, waiting
+  for the next buyer.
+
+## Cancel an order
+
+Alice changes her mind about the rest. Add:
+
+```rust
+println!("\nAlice cancels the rest");
+send(&mut engine, cancel(ALICE));
+show(&engine);
+```
+
+```text
+Alice cancels the rest
+Alice: 8 coins free, 0 locked, 100 cash
+Bob: 2 coins free, 0 locked, 900 cash
+```
+
+Her 3 coins are free again. Count everything up: there are still 10 coins and 1,000 cash. A
+trade only moves them from one person to another.
+
+## Where to go next
+
+That is the whole idea: you send something in, and the engine tells you what changed.
+
+- [The order book](/order-book/) explains who trades with whom, and at what price.
+- [How it fits in your system](/how-it-fits/) shows what you build around the engine.
+- [Run it in a service](/run-in-a-service/) covers saving to disk and restarting. This demo
+  does neither.

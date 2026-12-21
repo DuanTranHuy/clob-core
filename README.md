@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/src/content/docs/quickstart.mdx">Quickstart</a> ·
+  <a href="docs/src/content/docs/start.mdx">Start</a> ·
   <a href="docs/src/content/docs">Documentation</a> ·
   <a href="clob-engine-core/README.md">Engine</a> ·
   <a href="clob-engine-core/CHANGELOG.md">Changelog</a>

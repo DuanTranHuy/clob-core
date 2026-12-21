@@ -1,0 +1,234 @@
+---
+title: Bắt đầu
+description: Chạy một sàn giao dịch tí hon trên máy bạn và tạo giao dịch đầu tiên.
+sidebar:
+  order: 1
+---
+
+clob-core khớp lệnh mua với lệnh bán. Cách dễ hiểu nhất là tự tạo một giao dịch. Bạn sẽ mở
+một thị trường nhỏ, để Alice bán coin cho Bob, và xem số dư của hai người thay đổi sau từng
+bước.
+
+Mất khoảng năm phút. Máy bạn cần cài sẵn [Rust](https://rust-lang.org/tools/install/).
+
+## Cài đặt
+
+Tạo project:
+
+```sh
+cargo new clob-demo
+cd clob-demo
+```
+
+Thêm thư viện:
+
+```toml title="Cargo.toml"
+[dependencies]
+clob-engine-core = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
+```
+
+Rồi lưu file này bên cạnh `main.rs`. Trong đó là vài hàm phụ, để các bước sau thật ngắn. Bạn
+chưa cần đọc nó.
+
+<details>
+<summary>Xem <code>src/demo.rs</code></summary>
+
+```rust title="src/demo.rs"
+#![allow(dead_code, unused_imports)]
+
+use clob_engine_core::{
+    AccountId, CancelOrder, CancelTarget, Engine, Input, OrderKind, Output, PlaceOrder, Record,
+    Signer, TimeInForce,
+};
+use clob_primitives::{AssetKind, MarketConfig};
+
+pub use clob_engine_core::Side::{self, Buy, Sell};
+
+pub const COIN: AssetKind = AssetKind::Asset(1);
+pub const CASH: AssetKind = AssetKind::Native;
+pub const ALICE: AccountId = AccountId([1; 20]);
+pub const BOB: AccountId = AccountId([2; 20]);
+
+/// Gives the input the next number, runs it, and prints any trade.
+pub fn send(engine: &mut Engine, input: Input) {
+    let seq = engine.last_seq() + 1;
+    let record = Record { seq, timestamp: seq, input };
+    for output in engine.apply(&record).expect("fatal: stop the engine") {
+        if let Output::Fill(fill) = output {
+            println!("traded {} coins at {}", fill.qty_lots, fill.price_ticks);
+        }
+    }
+}
+
+/// Prints what Alice and Bob have.
+pub fn show(engine: &Engine) {
+    for (name, account) in [("Alice", ALICE), ("Bob", BOB)] {
+        let coins = engine.balance(&account, COIN);
+        let cash = engine.balance(&account, CASH);
+        println!(
+            "{name}: {} coins free, {} locked, {} cash",
+            coins.available, coins.locked, cash.available
+        );
+    }
+}
+
+/// Lists one market: coins, priced in cash, with no fees.
+pub fn open_market(engine: &mut Engine) {
+    send(engine, Input::TreasurySet { account: AccountId([9; 20]) });
+    send(engine, Input::FeeAccountSet { account: AccountId([8; 20]) });
+    let config = MarketConfig {
+        base: COIN,
+        quote: CASH,
+        tick_size: 1,
+        lot_size: 1,
+        maker_fee_bps: 0,
+        taker_fee_bps: 0,
+        enabled: true,
+        band_up_bps: 0,
+        band_down_bps: 0,
+        max_open_orders: 100,
+    };
+    send(engine, Input::MarketCreated {
+        id: 0,
+        config,
+        initial_price_ticks: 50,
+        base_amount: 1,
+        quote_amount: 1,
+        base_credited: 0,
+        quote_credited: 0,
+    });
+}
+
+/// An order for `quantity` coins at `price` or better.
+pub fn order(account: AccountId, side: Side, quantity: u64, price: u64) -> Input {
+    Input::PlaceOrder(PlaceOrder {
+        account,
+        market: 0,
+        side,
+        kind: OrderKind::Limit,
+        tif: TimeInForce::Gtc,
+        price_ticks: price,
+        qty_lots: quantity,
+        nonce: 1,
+        expiry: u64::MAX,
+        signer: Signer::Account,
+    })
+}
+
+/// Cancels the account's order from this demo.
+pub fn cancel(account: AccountId) -> Input {
+    Input::CancelOrder(CancelOrder {
+        account,
+        market: 0,
+        target: CancelTarget::Nonce(1),
+        signer: Signer::Account,
+    })
+}
+```
+
+</details>
+
+## Mở một thị trường
+
+Thay nội dung `src/main.rs`. Đoạn này khởi động engine, mở một thị trường, rồi cho Alice 10
+coin và Bob 1.000 đơn vị tiền:
+
+```rust title="src/main.rs"
+mod demo;
+
+use clob_engine_core::{Engine, Input};
+use demo::*;
+
+fn main() {
+    let mut engine = Engine::default();
+    open_market(&mut engine);
+
+    send(&mut engine, Input::Deposited { who: ALICE, asset: COIN, amount: 10 });
+    send(&mut engine, Input::Deposited { who: BOB, asset: CASH, amount: 1_000 });
+    show(&engine);
+}
+```
+
+```sh
+cargo run
+```
+
+```text
+Alice: 10 coins free, 0 locked, 0 cash
+Bob: 0 coins free, 0 locked, 1000 cash
+```
+
+Tiền nạp ở đây là giả. Trên sàn thật, bạn chỉ gửi khoản nạp vào engine sau khi đã nhận được
+tiền của người dùng.
+
+## Đặt một lệnh
+
+Alice muốn bán 5 coin, giá 50 mỗi coin. Thêm đoạn này vào cuối hàm `main` rồi chạy lại:
+
+```rust
+println!("\nAlice sells 5 at 50");
+send(&mut engine, order(ALICE, Sell, 5, 50));
+show(&engine);
+```
+
+```text
+Alice sells 5 at 50
+Alice: 5 coins free, 5 locked, 0 cash
+Bob: 0 coins free, 0 locked, 1000 cash
+```
+
+Chưa ai mua nên lệnh nằm chờ. 5 coin đó giờ bị **khóa** (locked). Chúng vẫn là của Alice,
+nhưng Alice không thể bán chúng hai lần.
+
+## Tạo một giao dịch
+
+Bob muốn mua 2 coin, trả cao nhất 52 mỗi coin. Thêm:
+
+```rust
+println!("\nBob buys 2, paying up to 52");
+send(&mut engine, order(BOB, Buy, 2, 52));
+show(&engine);
+```
+
+```text
+Bob buys 2, paying up to 52
+traded 2 coins at 50
+Alice: 5 coins free, 3 locked, 100 cash
+Bob: 2 coins free, 0 locked, 900 cash
+```
+
+Hai bên đã khớp. Để ý hai điều:
+
+- **Giá là 50, không phải 52.** Lệnh nằm chờ trước quyết định giá, nên Bob trả ít hơn mức mình
+  chấp nhận.
+- **Lệnh của Alice vẫn còn.** Alice mới bán được 2 trong 5 coin. 3 coin còn lại vẫn khóa, chờ
+  người mua tiếp theo.
+
+## Hủy lệnh
+
+Alice đổi ý, không bán phần còn lại nữa. Thêm:
+
+```rust
+println!("\nAlice cancels the rest");
+send(&mut engine, cancel(ALICE));
+show(&engine);
+```
+
+```text
+Alice cancels the rest
+Alice: 8 coins free, 0 locked, 100 cash
+Bob: 2 coins free, 0 locked, 900 cash
+```
+
+3 coin đã được mở khóa. Thử cộng lại: vẫn đủ 10 coin và 1.000 đơn vị tiền. Giao dịch chỉ
+chuyển chúng từ người này sang người kia.
+
+## Đọc gì tiếp
+
+Tất cả chỉ có vậy: bạn gửi một thứ vào, engine cho biết điều gì đã thay đổi.
+
+- [Sổ lệnh](/vi/order-book/) giải thích ai khớp với ai, và ở giá nào.
+- [Vị trí trong hệ thống](/vi/how-it-fits/) cho thấy bạn cần xây gì xung quanh engine.
+- [Chạy trong dịch vụ thật](/vi/run-in-a-service/) nói về lưu xuống đĩa và khởi động lại. Bản
+  demo này chưa làm cả hai.

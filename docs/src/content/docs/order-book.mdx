@@ -1,0 +1,60 @@
+---
+title: The order book
+description: Who trades with whom, and at what price.
+sidebar:
+  order: 2
+---
+
+An order book is a list of people waiting to buy or sell. Each one has named a price. When a
+new order arrives, the engine looks through the list for someone it can trade with.
+
+This page follows one order through the book. If you have not made a trade yet, do
+[Start](/start/) first.
+
+## People are waiting
+
+Three people want to sell:
+
+| Place in line | Seller | Coins | Price |
+| --- | --- | --- | --- |
+| 1 | Alice | 5 | 50 |
+| 2 | Carol | 3 | 51 |
+| 3 | Dan | 4 | 51 |
+
+Alice is first because she is cheapest. Carol and Dan ask the same price, but Carol came
+earlier, so she goes before Dan.
+
+That is the whole rule: **best price first, then first come, first served.** For buyers, the
+best price is the highest one.
+
+## A buyer arrives
+
+Bob wants 7 coins and will pay up to 51 each. The engine goes down the list:
+
+1. Alice has 5 coins at 50. Bob takes all 5 and pays 250.
+2. Bob still needs 2. Carol is next, at 51. He takes 2 of her 3 and pays 102.
+3. Bob has his 7 coins. The engine stops.
+
+Bob paid 352. Here is the book now:
+
+| Place in line | Seller | Coins | Price |
+| --- | --- | --- | --- |
+| 1 | Carol | 1 | 51 |
+| 2 | Dan | 4 | 51 |
+
+One order made two trades, at two prices. Each trade used the price of the person who was
+waiting.
+
+## If nobody matches
+
+Say Bob had only offered 49. Nobody sells that low, so there is no trade. His order joins the
+buyers' side of the book and waits. His cash is locked while it does.
+
+## Words you will see
+
+- **Maker:** the person whose order was waiting. Here, Alice and Carol.
+- **Taker:** the person whose new order traded with it. Here, Bob.
+- **Fill:** one trade. Bob's order had two fills.
+- **Base and quote:** what is traded, and what it is priced in. Here, coins and cash.
+
+Next: [Orders and fees](/orders-and-fees/) shows the other kinds of orders.
