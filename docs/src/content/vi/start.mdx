@@ -20,10 +20,9 @@ cargo new clob-demo
 cd clob-demo
 ```
 
-Thêm thư viện:
+Thêm hai dòng này vào dưới mục `[dependencies]` có sẵn trong `Cargo.toml`:
 
 ```toml title="Cargo.toml"
-[dependencies]
 clob-engine-core = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
 clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
 ```
@@ -164,13 +163,16 @@ tiền của người dùng.
 
 ## Đặt một lệnh
 
-Alice muốn bán 5 coin, giá 50 mỗi coin. Thêm đoạn này vào cuối hàm `main` rồi chạy lại:
+Alice muốn bán 5 coin, giá 50 mỗi coin. Thêm đoạn này vào hàm `main`, ngay trước
+dấu `}` cuối hàm, rồi chạy lại:
 
 ```rust
 println!("\nAlice sells 5 at 50");
 send(&mut engine, order(ALICE, Sell, 5, 50));
 show(&engine);
 ```
+
+Các dòng mới:
 
 ```text
 Alice sells 5 at 50
@@ -183,7 +185,8 @@ nhưng Alice không thể bán chúng hai lần.
 
 ## Tạo một giao dịch
 
-Bob muốn mua 2 coin, trả cao nhất 52 mỗi coin. Thêm:
+Bob muốn mua 2 coin, trả cao nhất 52 mỗi coin. Thêm đoạn này bên dưới bước trước rồi chạy
+lại:
 
 ```rust
 println!("\nBob buys 2, paying up to 52");
@@ -207,7 +210,7 @@ Hai bên đã khớp. Để ý hai điều:
 
 ## Hủy lệnh
 
-Alice đổi ý, không bán phần còn lại nữa. Thêm:
+Alice đổi ý, không bán phần còn lại nữa. Thêm đoạn này rồi chạy lần cuối:
 
 ```rust
 println!("\nAlice cancels the rest");
@@ -226,7 +229,8 @@ chuyển chúng từ người này sang người kia.
 
 ## Đọc gì tiếp
 
-Tất cả chỉ có vậy: bạn gửi một thứ vào, engine cho biết điều gì đã thay đổi.
+Bạn vừa nạp tiền, đặt lệnh và hủy lệnh. Mỗi lần như vậy, engine cập nhật số dư và báo lại kết
+quả. Mọi thứ khác đều dựa trên ý này.
 
 - [Sổ lệnh](/vi/order-book/) giải thích ai khớp với ai, và ở giá nào.
 - [Vị trí trong hệ thống](/vi/how-it-fits/) cho thấy bạn cần xây gì xung quanh engine.

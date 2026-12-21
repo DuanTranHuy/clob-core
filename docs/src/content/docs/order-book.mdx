@@ -5,15 +5,15 @@ sidebar:
   order: 2
 ---
 
-An order book is a list of people waiting to buy or sell. Each one has named a price. When a
-new order arrives, the engine looks through the list for someone it can trade with.
+An order book holds the buy and sell orders that are waiting to trade. Each one names an
+amount and a price. When a new order arrives, the engine looks for waiting orders that match.
 
 This page follows one order through the book. If you have not made a trade yet, do
 [Start](/start/) first.
 
-## People are waiting
+## Orders are waiting
 
-Three people want to sell:
+Three people have put in sell orders:
 
 | Place in line | Seller | Coins | Price |
 | --- | --- | --- | --- |
@@ -47,8 +47,9 @@ waiting.
 
 ## If nobody matches
 
-Say Bob had only offered 49. Nobody sells that low, so there is no trade. His order joins the
-buyers' side of the book and waits. His cash is locked while it does.
+Say Bob had only offered 49. Nobody sells that low, so there is no trade. His order waits on
+the buy side of the book, and 343 of his cash is locked to pay for the 7 coins. It stays there
+until it trades or he cancels it.
 
 ## Words you will see
 

@@ -20,10 +20,9 @@ cargo new clob-demo
 cd clob-demo
 ```
 
-Add the library:
+Add these two lines under `[dependencies]` in `Cargo.toml`:
 
 ```toml title="Cargo.toml"
-[dependencies]
 clob-engine-core = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
 clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.1.1" }
 ```
@@ -163,13 +162,16 @@ The deposits are made up. In a real exchange, you send one after the user's mone
 
 ## Place an order
 
-Alice wants to sell 5 coins for 50 cash each. Add this to the end of `main`, and run it again:
+Alice wants to sell 5 coins for 50 cash each. Add this inside `main`,
+just before the closing `}`, and run it again:
 
 ```rust
 println!("\nAlice sells 5 at 50");
 send(&mut engine, order(ALICE, Sell, 5, 50));
 show(&engine);
 ```
+
+These lines are new:
 
 ```text
 Alice sells 5 at 50
@@ -182,7 +184,7 @@ to Alice, but she cannot sell them twice.
 
 ## Make a trade
 
-Bob wants 2 coins and will pay up to 52 each. Add:
+Bob wants 2 coins and will pay up to 52 each. Add this below the last step and run it again:
 
 ```rust
 println!("\nBob buys 2, paying up to 52");
@@ -206,7 +208,7 @@ They traded. Notice two things:
 
 ## Cancel an order
 
-Alice changes her mind about the rest. Add:
+Alice changes her mind about the rest. Add this and run it one last time:
 
 ```rust
 println!("\nAlice cancels the rest");
@@ -225,7 +227,8 @@ trade only moves them from one person to another.
 
 ## Where to go next
 
-That is the whole idea: you send something in, and the engine tells you what changed.
+You sent deposits, orders, and a cancel. Each time, the engine updated the balances and told
+you what happened. Everything else builds on that.
 
 - [The order book](/order-book/) explains who trades with whom, and at what price.
 - [How it fits in your system](/how-it-fits/) shows what you build around the engine.

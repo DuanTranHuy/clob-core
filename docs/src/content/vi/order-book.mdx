@@ -5,15 +5,15 @@ sidebar:
   order: 2
 ---
 
-Sổ lệnh là danh sách những người đang chờ mua hoặc bán, mỗi người ra một giá. Khi có lệnh mới,
-engine dò danh sách đó để tìm người khớp được.
+Sổ lệnh giữ các lệnh mua và bán đang chờ khớp. Mỗi lệnh ghi số lượng và giá. Khi có lệnh mới,
+engine tìm trong sổ những lệnh khớp được.
 
-Trang này đi theo một lệnh qua sổ. Nếu bạn chưa tạo giao dịch nào, hãy làm trang
-[Bắt đầu](/vi/start/) trước.
+Trang này cho thấy một lệnh mới khớp với các lệnh đang chờ như thế nào. Nếu bạn chưa thử tạo
+giao dịch, hãy làm theo trang [Bắt đầu](/vi/start/) trước.
 
-## Có người đang chờ
+## Các lệnh đang chờ
 
-Ba người muốn bán:
+Ba người đã đặt lệnh bán:
 
 | Thứ tự | Người bán | Coin | Giá |
 | --- | --- | --- | --- |
@@ -45,8 +45,8 @@ Một lệnh tạo ra hai giao dịch, ở hai giá khác nhau. Mỗi giao dịc
 
 ## Nếu không khớp với ai
 
-Giả sử Bob chỉ trả 49. Không ai bán rẻ như vậy nên không có giao dịch. Lệnh của Bob vào bên mua
-của sổ và nằm chờ. Trong lúc chờ, tiền của Bob bị khóa.
+Giả sử Bob chỉ trả 49. Không ai bán rẻ như vậy nên không có giao dịch. Lệnh của Bob nằm chờ ở
+bên mua, và 343 đơn vị tiền bị khóa để trả cho 7 coin. Lệnh ở đó đến khi khớp hoặc Bob hủy.
 
 ## Những từ bạn sẽ gặp
 
