@@ -4,6 +4,20 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - Unreleased
+
+No change to the engine's behaviour, `state_hash`, or snapshot bytes.
+
+### Added
+
+- `examples/first_trade.rs`: opens a market and makes one trade.
+- Crate docs on running the engine in a service, restarting, and settling.
+
+### Changed
+
+- A shorter README.
+- `sha3` and `crc32fast` accept compatible versions instead of one exact version.
+
 ## [0.1.1] - 2026-12-19
 
 Faster and smaller, with the same results: `state_hash` and snapshot bytes are unchanged,
