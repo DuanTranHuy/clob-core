@@ -5,8 +5,8 @@ sidebar:
   order: 2
 ---
 
-Mọi thao tác đều đi qua một hàm: `engine.apply(&record)`. Làm gì là tùy `Input` nằm trong
-record. Trang này liệt kê tất cả.
+Mọi thao tác đều đi qua một hàm: `engine.apply(&record)`. Engine làm gì là do `Input` trong record
+quyết định. Trang này liệt kê tất cả.
 
 ## Cho người dùng
 
@@ -25,21 +25,26 @@ record. Trang này liệt kê tất cả.
 Nếu engine không chấp nhận, bạn nhận được thông báo từ chối kèm lý do, ví dụ `OrderRejected`
 với `InsufficientBalance` (không đủ tiền).
 
-Giảm số lượng mà giữ nguyên giá thì lệnh giữ chỗ trong hàng. Sửa kiểu khác thì lệnh phải xếp
-lại từ cuối.
+Nếu chỉ giảm số lượng và giữ nguyên giá, lệnh giữ nguyên thứ tự ưu tiên. Sửa kiểu khác thì
+được coi như lệnh mới: mất thứ tự cũ và có thể khớp ngay.
+
+Lệnh còn có các tùy chọn, ví dụ "khớp hết hoặc không khớp gì". Xem
+[Lệnh và phí](/vi/orders-and-fees/).
 
 ## Nạp và rút tiền
 
 | Thao tác | Input | Chuyện gì xảy ra |
 | --- | --- | --- |
 | Nạp tiền | `Deposited` | Số dư tăng. |
-| Xin rút tiền | `WithdrawRequested` | Tiền được tách riêng. `WithdrawAnswered` cho biết trả được bao nhiêu. |
+| Xin rút tiền | `WithdrawRequested` | Tiền được tách riêng, nếu cần thì hủy bớt lệnh đang mở. `WithdrawAnswered` cho biết trả được bao nhiêu. |
 | Đã trả tiền rút | `Withdrawn` | Yêu cầu rút hoàn tất. |
-| Trả tiền rút bị lỗi | `WithdrawFailed` | Tiền quay lại số dư của người dùng. |
+| Chi trả thất bại | `WithdrawFailed` | Tiền quay lại số dư của người dùng. |
 
 Không có thao tác "chuyển khoản". Tiền chỉ đi từ người này sang người kia qua giao dịch.
 
 ## Cho người vận hành sàn
+
+Nếu bạn dùng blockchain, những việc này xảy ra trên chain trước, rồi bạn báo lại cho engine.
 
 | Thao tác | Input |
 | --- | --- |
@@ -51,8 +56,13 @@ Không có thao tác "chuyển khoản". Tiền chỉ đi từ người này san
 | Ghi nhận khoản rút trên chain lúc sàn đóng băng | `EmergencyWithdrawn` |
 | Mở lại sau khi đóng băng | `Unfrozen` |
 
-Hãy đặt tài khoản cấp vốn và tài khoản nhận phí trước tiên. Thiếu tài khoản cấp vốn thì không
-mở được thị trường. Thiếu tài khoản nhận phí thì mọi lệnh đều bị từ chối.
+Ba điều cần nhớ:
+
+- **Đặt tài khoản cấp vốn và tài khoản nhận phí trước tiên.** Thiếu tài khoản cấp vốn thì không
+  mở được thị trường. Thiếu tài khoản nhận phí thì mọi lệnh đều bị từ chối.
+- **Tắt một thị trường** sẽ chặn lệnh mới và xóa các stop ở đó. Lệnh đang nằm trong sổ vẫn còn,
+  và người dùng vẫn hủy được.
+- **Mở lại sau khi đóng băng** sẽ xóa mọi lệnh và stop, rồi nạp lại số dư từ chain.
 
 ## Cho code của bạn
 

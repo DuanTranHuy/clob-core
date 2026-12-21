@@ -25,21 +25,26 @@ These come from the people trading. Check who sent each one before you pass it i
 If the engine says no, you get a rejection with a reason instead, such as `OrderRejected` with
 `InsufficientBalance`.
 
-Making an order smaller at the same price keeps its place in line. Any other change sends it
-to the back.
+Making an order smaller at the same price keeps its place in line. Any other change treats it
+like a new order: it loses its place and may trade at once.
+
+Orders come with options, such as "fill it all or not at all". See
+[Orders and fees](/orders-and-fees/).
 
 ## For money
 
 | Action | Input | What happens |
 | --- | --- | --- |
 | Deposit | `Deposited` | The balance goes up. |
-| Ask to withdraw | `WithdrawRequested` | The money is set aside. `WithdrawAnswered` says how much can be paid. |
+| Ask to withdraw | `WithdrawRequested` | The money is set aside, cancelling open orders if needed. `WithdrawAnswered` says how much can be paid. |
 | Withdrawal paid | `Withdrawn` | The withdrawal is closed. |
 | Withdrawal failed | `WithdrawFailed` | The money goes back to the user. |
 
 There is no "transfer" action. Balances move between users only by trading.
 
 ## For whoever runs the exchange
+
+If you use a blockchain, these happen there first, and you pass them on to the engine.
 
 | Action | Input |
 | --- | --- |
@@ -51,8 +56,14 @@ There is no "transfer" action. Balances move between users only by trading.
 | Record a withdrawal made on the chain while frozen | `EmergencyWithdrawn` |
 | Start again after a freeze | `Unfrozen` |
 
-Set the treasury and the fee account first. Without a treasury you cannot open a market, and
-without a fee account every order is rejected.
+Three things to know:
+
+- **Set the treasury and the fee account first.** Without a treasury you cannot open a market.
+  Without a fee account every order is rejected.
+- **Switching a market off** blocks new orders and removes its stops. Orders already on the
+  book stay, and users can still cancel them.
+- **Starting again after a freeze** clears every order and stop, and reloads the balances from
+  the chain.
 
 ## For your own code
 
