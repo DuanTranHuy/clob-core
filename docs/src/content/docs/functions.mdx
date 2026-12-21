@@ -1,0 +1,94 @@
+---
+title: What it can do
+description: Every action the engine supports, in one place.
+sidebar:
+  order: 2
+---
+
+You do everything through one call: `engine.apply(&record)`. What happens depends on the
+`Input` inside the record. This page lists all of them.
+
+## For users
+
+These come from the people trading. Check who sent each one before you pass it in.
+
+| Action | Input | You get back |
+| --- | --- | --- |
+| Place a limit or market order | `PlaceOrder` | `OrderAccepted`, then a `Fill` for each trade |
+| Place a stop order | `PlaceStop` | `StopPlaced` |
+| Change an order's price or amount | `Amend` | `Amended` |
+| Cancel one order or stop | `CancelOrder` | `OrderCancelled` or `StopCancelled` |
+| Cancel everything, in one market or all | `CancelAll` | One cancel for each order, then `CancelledAll` |
+| Let a bot trade for you | `ApproveAgent` | `AgentApproved` |
+| Stop that bot | `RevokeAgent` | `AgentRevoked` |
+
+If the engine says no, you get a rejection with a reason instead, such as `OrderRejected` with
+`InsufficientBalance`.
+
+Making an order smaller at the same price keeps its place in line. Any other change sends it
+to the back.
+
+## For money
+
+| Action | Input | What happens |
+| --- | --- | --- |
+| Deposit | `Deposited` | The balance goes up. |
+| Ask to withdraw | `WithdrawRequested` | The money is set aside. `WithdrawAnswered` says how much can be paid. |
+| Withdrawal paid | `Withdrawn` | The withdrawal is closed. |
+| Withdrawal failed | `WithdrawFailed` | The money goes back to the user. |
+
+There is no "transfer" action. Balances move between users only by trading.
+
+## For whoever runs the exchange
+
+| Action | Input |
+| --- | --- |
+| Open a market | `MarketCreated` |
+| Change a market's fees or limits, or switch it off | `MarketUpdated` |
+| Choose the account that funds markets | `TreasurySet` |
+| Choose the account that receives fees | `FeeAccountSet` |
+| Pause or freeze the exchange | `ModeChanged` |
+| Record a withdrawal made on the chain while frozen | `EmergencyWithdrawn` |
+| Start again after a freeze | `Unfrozen` |
+
+Set the treasury and the fee account first. Without a treasury you cannot open a market, and
+without a fee account every order is rejected.
+
+## For your own code
+
+| Action | Input |
+| --- | --- |
+| Run the next stop order that was set off | `RunTriggeredStop` |
+| Announce a new block from the chain | `ChainBlock` |
+| Note that the chain settled a batch | `BatchSettled` |
+| Note that the chain refused a withdrawal | `WithdrawRejected` |
+
+The last two change nothing in the engine. They only keep your history complete.
+
+## Look things up
+
+Reading never changes anything, so you can do it at any time.
+
+| To see | Call |
+| --- | --- |
+| A user's balance | `engine.balance(&account, asset)` |
+| One order, or all open orders | `engine.order(id)`, `engine.open_orders()` |
+| One stop, or all waiting stops | `engine.stop(id)`, `engine.open_stops()` |
+| One market, or all markets | `engine.market(id)`, `engine.markets()` |
+| The bots a user has approved | `engine.agents_of(&account)` |
+| Whether the exchange is open | `engine.mode()` |
+
+## Save and settle
+
+| To do | Call |
+| --- | --- |
+| Save the engine, and load it again | `encode_snapshot`, `decode_snapshot` |
+| Add up trades to send to a chain | `BatchBuilder` |
+
+[Run it in a service](/run-in-a-service/) and [Settle on a chain](/settlement/) show how to use
+these.
+
+## What it does not do
+
+No margin or futures, no user accounts or logins, no price charts or trade history, and no
+network API. You build those around it.

@@ -1,0 +1,94 @@
+---
+title: Engine làm được gì
+description: Mọi thao tác mà engine hỗ trợ, gom vào một trang.
+sidebar:
+  order: 2
+---
+
+Mọi thao tác đều đi qua một hàm: `engine.apply(&record)`. Làm gì là tùy `Input` nằm trong
+record. Trang này liệt kê tất cả.
+
+## Cho người dùng
+
+Đây là yêu cầu từ người mua bán. Hãy kiểm tra ai gửi trước khi đưa vào engine.
+
+| Thao tác | Input | Nhận lại |
+| --- | --- | --- |
+| Đặt lệnh limit hoặc market | `PlaceOrder` | `OrderAccepted`, rồi mỗi lần khớp một `Fill` |
+| Đặt lệnh stop | `PlaceStop` | `StopPlaced` |
+| Sửa giá hoặc số lượng của lệnh | `Amend` | `Amended` |
+| Hủy một lệnh hoặc một stop | `CancelOrder` | `OrderCancelled` hoặc `StopCancelled` |
+| Hủy hết, ở một thị trường hoặc tất cả | `CancelAll` | Mỗi lệnh một thông báo hủy, rồi `CancelledAll` |
+| Cho bot giao dịch thay mình | `ApproveAgent` | `AgentApproved` |
+| Ngừng cho bot đó giao dịch | `RevokeAgent` | `AgentRevoked` |
+
+Nếu engine không chấp nhận, bạn nhận được thông báo từ chối kèm lý do, ví dụ `OrderRejected`
+với `InsufficientBalance` (không đủ tiền).
+
+Giảm số lượng mà giữ nguyên giá thì lệnh giữ chỗ trong hàng. Sửa kiểu khác thì lệnh phải xếp
+lại từ cuối.
+
+## Nạp và rút tiền
+
+| Thao tác | Input | Chuyện gì xảy ra |
+| --- | --- | --- |
+| Nạp tiền | `Deposited` | Số dư tăng. |
+| Xin rút tiền | `WithdrawRequested` | Tiền được tách riêng. `WithdrawAnswered` cho biết trả được bao nhiêu. |
+| Đã trả tiền rút | `Withdrawn` | Yêu cầu rút hoàn tất. |
+| Trả tiền rút bị lỗi | `WithdrawFailed` | Tiền quay lại số dư của người dùng. |
+
+Không có thao tác "chuyển khoản". Tiền chỉ đi từ người này sang người kia qua giao dịch.
+
+## Cho người vận hành sàn
+
+| Thao tác | Input |
+| --- | --- |
+| Mở một thị trường | `MarketCreated` |
+| Đổi phí, giới hạn, hoặc tắt một thị trường | `MarketUpdated` |
+| Chọn tài khoản cấp vốn mở thị trường | `TreasurySet` |
+| Chọn tài khoản nhận phí | `FeeAccountSet` |
+| Tạm dừng hoặc đóng băng sàn | `ModeChanged` |
+| Ghi nhận khoản rút trên chain lúc sàn đóng băng | `EmergencyWithdrawn` |
+| Mở lại sau khi đóng băng | `Unfrozen` |
+
+Hãy đặt tài khoản cấp vốn và tài khoản nhận phí trước tiên. Thiếu tài khoản cấp vốn thì không
+mở được thị trường. Thiếu tài khoản nhận phí thì mọi lệnh đều bị từ chối.
+
+## Cho code của bạn
+
+| Thao tác | Input |
+| --- | --- |
+| Chạy lệnh stop kế tiếp đã được kích hoạt | `RunTriggeredStop` |
+| Báo có block mới từ chain | `ChainBlock` |
+| Ghi nhận chain đã quyết toán một batch | `BatchSettled` |
+| Ghi nhận chain từ chối một yêu cầu rút | `WithdrawRejected` |
+
+Hai dòng cuối không thay đổi gì trong engine. Chúng chỉ giúp lịch sử của bạn đầy đủ.
+
+## Tra cứu
+
+Đọc dữ liệu không làm thay đổi gì, nên bạn đọc lúc nào cũng được.
+
+| Muốn xem | Gọi |
+| --- | --- |
+| Số dư của một người | `engine.balance(&account, asset)` |
+| Một lệnh, hoặc mọi lệnh đang mở | `engine.order(id)`, `engine.open_orders()` |
+| Một stop, hoặc mọi stop đang chờ | `engine.stop(id)`, `engine.open_stops()` |
+| Một thị trường, hoặc tất cả | `engine.market(id)`, `engine.markets()` |
+| Các bot một người đã cho phép | `engine.agents_of(&account)` |
+| Sàn có đang mở không | `engine.mode()` |
+
+## Lưu và quyết toán
+
+| Muốn làm | Dùng |
+| --- | --- |
+| Lưu engine rồi nạp lại | `encode_snapshot`, `decode_snapshot` |
+| Cộng gộp giao dịch để gửi lên chain | `BatchBuilder` |
+
+Cách dùng nằm ở [Chạy trong dịch vụ thật](/vi/run-in-a-service/) và
+[Quyết toán lên chain](/vi/settlement/).
+
+## Engine không làm gì
+
+Không có ký quỹ hay hợp đồng tương lai, không có tài khoản đăng nhập, không có biểu đồ giá hay
+lịch sử giao dịch, không có API qua mạng. Bạn tự xây những phần đó xung quanh.
