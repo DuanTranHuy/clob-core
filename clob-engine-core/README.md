@@ -7,7 +7,7 @@
 This crate is the matching engine of a spot exchange. It keeps the order book and the
 balances: you send it orders, deposits, and cancels, and it tells you what traded.
 
-It does no I/O and reads no clock, so the same inputs always give the same result. You bring
+It does no I/O and reads no clock, so replaying the same records gives the same result. You bring
 the storage, the network, and the signature checks.
 
 ## [Change log](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/CHANGELOG.md)
@@ -23,7 +23,8 @@ the storage, the network, and the signature checks.
 - **Bot keys:** a user can let a key trade for them. It can never withdraw.
 - **Recovery:** save a snapshot, or replay your records to get the same state back.
 - **Settlement:** adds up many trades into small batches for a blockchain.
-- About 1.38 million orders per second on one core of an Apple M2 Pro.
+- **Speed:** about 1.38 million limit orders per second in the `matching` benchmark, on one core
+  of an Apple M2 Pro.
 - No `unsafe` code, no threads, and no async.
 
 ## Usage
@@ -76,8 +77,10 @@ Each one is explained in the [documentation](https://docs.rs/clob-engine-core/la
 
 ## Before you use it for real money
 
-- **Check signatures yourself.** The engine trusts every order you give it.
-- **Save each record to disk before you apply it.** Otherwise a crash can lose trades.
+- **Check every input yourself.** The engine trusts what you give it. Verify each user's
+  signature, and only send a deposit once the money has really arrived.
+- **Save each record to disk before you apply it,** and wait for the disk to confirm (`fsync`).
+  Otherwise a crash can lose trades.
 - **Stop if `apply` returns an `Err`.** A rejected order is normal and is not an `Err`.
 
 The [documentation](https://docs.rs/clob-engine-core) covers restarts and settlement.

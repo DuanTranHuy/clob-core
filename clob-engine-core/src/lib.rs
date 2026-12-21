@@ -1,5 +1,5 @@
-//! Deterministic core of a central limit order book (CLOB): fixed-point units, the matching
-//! state machine, settlement batch building, and snapshot encoding.
+//! The matching engine of a spot exchange. It keeps the order book and the balances, matches
+//! trades, builds settlement batches, and saves and restores its state.
 //!
 //! # Determinism
 //!
@@ -7,15 +7,16 @@
 //! `timestamp`, so the core reads no clock, does no I/O, and uses no randomness. State lives
 //! in ordered maps, amounts are checked integers, and there are no floats. Applying the same
 //! records to the same state gives the same outputs and the same [`Engine::state_hash`], on
-//! any machine. An `Err` from `apply` is fatal: stop applying records. Replay reproduces it.
+//! any machine, as long as the [`FillCap`] is the same too. An `Err` from `apply` is fatal: stop applying records. Replay reproduces it.
 //!
 //! # Running it in a service
 //!
 //! The engine does the matching. Storage, the network, and signatures are the caller's job:
 //!
-//! 1. Check who signed an action. The engine trusts every input it is given.
+//! 1. Check every input; the engine trusts what it is given. Verify users' signatures, and send
+//!    a deposit only once the money has really arrived.
 //! 2. Put all inputs in one order. `seq` goes up by one and `timestamp` never goes back.
-//! 3. Save the record to disk, then call [`Engine::apply`], then answer the user.
+//! 3. Save the record and sync it to disk, then call [`Engine::apply`], then answer the user.
 //! 4. While [`Engine::has_triggered`] is true and [`Engine::mode`] is `Active`, add
 //!    [`Input::RunTriggeredStop`] records. Let other records in between.
 //!
