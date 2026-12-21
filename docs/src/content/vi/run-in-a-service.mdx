@@ -1,0 +1,84 @@
+---
+title: Chạy trong dịch vụ thật
+description: Vòng lặp chính, cách xử lý khi có lỗi, và cách khởi động lại.
+sidebar:
+  order: 5
+---
+
+## Vòng lặp chính
+
+Với mỗi input: đánh số tiếp theo, lưu xuống đĩa, chạy, rồi mới trả lời.
+
+```rust
+fn handle(engine: &mut Engine, journal: &mut Journal, input: Input, now_ms: u64) -> Vec<Output> {
+    let record = Record {
+        seq: engine.last_seq() + 1,
+        timestamp: now_ms.max(engine.last_timestamp()),
+        input,
+    };
+    journal.append(&record); // your code: returns once the record is safe on disk
+    engine.apply(&record).expect("fatal: stop the engine")
+}
+```
+
+<Aside type="danger" title="Lưu trước, chạy sau">
+
+Nếu chạy record trước khi lưu mà máy sập, giao dịch bạn vừa báo cho người dùng sẽ mất.
+
+</Aside>
+
+Số thứ tự tăng từng đơn vị, không được bỏ số. Thời gian không được đi lùi. Sai là engine từ
+chối.
+
+## Bị từ chối hay bị hỏng?
+
+Hai chuyện này trông giống nhau nhưng khác hẳn:
+
+- **Lệnh bị từ chối là bình thường.** Có người thiếu tiền, hoặc dùng lại `nonce`. Bạn nhận được
+  `OrderRejected`. Báo cho người dùng rồi chạy tiếp.
+- **`apply` trả về `Err` thì không bình thường.** Record và engine không còn khớp nhau. Dừng
+  engine và tìm nguyên nhân. Đừng bỏ qua record đó, và đừng dùng tiếp engine đó.
+
+## Lệnh stop cần bạn chạy
+
+Một giao dịch có thể kích hoạt các lệnh stop. Chúng chờ bạn chạy, mỗi lệnh là một record riêng:
+
+```rust
+while engine.mode() == EngineMode::Active && engine.has_triggered() {
+    // Send one `Input::RunTriggeredStop` through the loop above.
+}
+```
+
+Nhớ kiểm tra cả `mode()`. Khi sàn đang dừng, hàng đợi không vơi đi và vòng lặp sẽ chạy mãi. Hãy
+xen các lệnh khác vào giữa, để một hàng dài lệnh stop không chặn mọi người.
+
+## Khởi động lại nhanh hơn với snapshot
+
+Chạy lại toàn bộ lịch sử sẽ ngày càng chậm. Snapshot là một bản chụp của engine, nên bạn chỉ
+cần chạy những gì đến sau nó.
+
+```rust
+// Save. Keep the record number next to the bytes.
+let bytes = encode_snapshot(&engine);
+let seq = engine.last_seq();
+
+// Restore, then run every record after `seq`.
+let snapshot = decode_snapshot(&bytes, seq).expect("the snapshot is damaged");
+let mut engine = snapshot.engine.with_fill_cap(fill_cap);
+for record in later_records {
+    engine.apply(record).expect("fatal: stop the engine");
+}
+```
+
+Ba điều cần nhớ:
+
+- **Giữ lại các record.** Phiên bản mới của thư viện có thể không đọc được snapshot cũ, và không
+  có công cụ chuyển đổi. Xem
+  [changelog](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/CHANGELOG.md)
+  trước khi nâng cấp.
+- **Lưu lại `FillCap`.** Đây là số lần khớp tối đa của một lệnh. Nó không nằm trong snapshot, và
+  không được đổi trong cùng một lịch sử.
+- **Chụp snapshot tốn thời gian.** Lâu nhất khoảng nửa giây trong bài đo lớn nhất của chúng tôi.
+  Hãy chụp từ một bản engine trên máy khác, đừng chụp trên thread đang khớp lệnh.
+
+Tiếp theo: [Quyết toán lên chain](/vi/settlement/).

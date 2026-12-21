@@ -1,0 +1,63 @@
+---
+title: How it fits in your system
+description: What the library does, what you build, and why replay works.
+sidebar:
+  order: 4
+---
+
+clob-core sits in the middle of an exchange. You build the parts around it.
+
+<pre class="mermaid">{`
+flowchart TD
+  U["Users"] --> A["Your API: checks who is asking"]
+  A --> Q["Your queue: puts everything in one order"]
+  Q --> J["Your log: saves it to disk"]
+  J --> E["clob-core"]
+  E --> R["Your API: tells users what happened"]
+  E --> S["Your settlement: moves the real money"]
+`}</pre>
+
+## Who does what
+
+| clob-core | You |
+| --- | --- |
+| Matches orders | Check signatures and logins |
+| Tracks balances | Hold the real money |
+| Turns its state into bytes | Save them to disk |
+| Prepares settlement | Send it to the chain |
+
+<Aside type="danger" title="The engine trusts you">
+
+It does not check signatures. If you pass in an order for Alice, it trades with Alice's
+money. Check who sent it first.
+
+</Aside>
+
+## Why everything goes in one line
+
+The engine never looks at the clock, the disk, or the network. All it knows is the records
+you give it, in order. So the same records, from the same start, always give the same
+result.
+
+That one rule gives you three things:
+
+- **Crash recovery.** Run the saved records again and you are back where you were.
+- **Backups.** A second machine that runs the same records has the same balances.
+- **Proof.** Anyone with the records can check every trade.
+
+To compare two machines, compare `engine.state_hash()` after the same record. If the hashes
+match, so does everything else.
+
+<Aside type="caution">
+
+Use the same library version and the same fill limit (`FillCap`) on every machine. Changing
+either can change the result.
+
+</Aside>
+
+## One engine, one thread
+
+Give each engine one thread and send it one record at a time. Do the slow work, such as
+checking signatures and saving to disk, on other threads.
+
+Next: [Run it in a service](/run-in-a-service/).

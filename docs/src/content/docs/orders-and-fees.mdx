@@ -1,0 +1,70 @@
+---
+title: Orders and fees
+description: The kinds of orders, the safety limits, and how prices and fees are counted.
+sidebar:
+  order: 3
+---
+
+## Kinds of orders
+
+| Order | What it does |
+| --- | --- |
+| Limit | Trades at your price or better. |
+| Market | Trades right away at the best prices available. |
+| Stop | Waits until the market reaches a price, then becomes a limit or market order. |
+
+<Aside type="caution" title="A market order takes any price">
+
+If few people are selling, a market buy can climb to very bad prices. Set a price band on
+the market (below) to stop that, or send a limit order with `Ioc` instead.
+
+</Aside>
+
+## If a limit order does not fill at once
+
+| Setting | What happens |
+| --- | --- |
+| `Gtc` | The rest waits on the book until it fills or is cancelled. |
+| `Ioc` | The rest is cancelled. |
+| `Fok` | All of it fills now, or none of it. |
+| `PostOnly` | It only ever waits. If it would trade right away, it is rejected. |
+
+One order can make at most 1,024 trades. If it reaches that, the rest is cancelled, even with
+`Gtc`.
+
+`expiry` is only checked when an order arrives. It does not remove an order that is already
+waiting.
+
+## Built-in safety
+
+- **No trading with yourself.** If your new order meets your own old one, the old one is
+  cancelled.
+- **Price bands.** A market can block prices too far from the last trade. Bands are off until
+  you set them.
+- **Order limit.** Each market caps how many orders one account can have open.
+- **No repeats.** Each order carries a number called a `nonce`. Using it twice is rejected, so
+  nobody can resend an old order.
+- **Trading keys.** A user can let a bot trade for them. The bot's key can never withdraw.
+
+## Prices and amounts
+
+The engine uses whole numbers only, so there are no rounding surprises. Each market picks
+two units:
+
+- a **lot** is the smallest amount you can trade;
+- a **tick** is the smallest price step.
+
+Say one lot is 100 coin units (`lot_size`) and one tick is 10 cash units per lot
+(`tick_size`). Buying 2 lots at 50 ticks gives you `2 × 100 = 200` coin units and costs
+`2 × 50 × 10 = 1,000` cash units.
+
+## Fees
+
+Each side pays from what it receives: the buyer in coins, the seller in cash. Fees are set
+per market, in `bps` (1 bps is 0.01%).
+
+With a 0.2% fee (20 bps), the buyer above pays `200 × 0.2% = 0.4`, rounded up to 1, and
+receives 199. Each trade rounds up on its own, so an order filled in two trades pays at least
+2.
+
+Next: [How it fits in your system](/how-it-fits/).

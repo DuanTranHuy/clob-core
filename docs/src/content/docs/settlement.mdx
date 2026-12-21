@@ -1,0 +1,83 @@
+---
+title: Settle on a chain
+description: Send the results of trading to a blockchain, and read deposits back.
+sidebar:
+  order: 6
+---
+
+Skip this page if you do not use a blockchain.
+
+Trading happens in the engine, which is fast. The real money sits on the chain, which is
+slow. So you do not send every trade. You add many trades up and send only the final
+change for each account. That is a **batch**.
+
+If Alice sells 5 coins and later buys back 3, the chain only sees that she is down 2.
+
+## Send batches
+
+`BatchBuilder` does the adding up:
+
+```rust
+// Start from the last batch the chain has settled.
+let mut builder = BatchBuilder::new(engine.epoch(), last_batch_id, last_seq);
+
+// After every record.
+builder.observe(&record, &outputs)?;
+
+// Every so often: get the batches and send them.
+let batches = builder.build(limits)?;
+
+// When the chain says a batch is final.
+builder.settled(last_batch_id, last_seq)?;
+```
+
+`limits` is the largest batch your chain accepts.
+
+<Aside type="danger" title="Only send what is saved">
+
+Build a batch only from records that are safe on disk. Otherwise a crash can leave the
+chain with trades you no longer have.
+
+</Aside>
+
+**If the chain stops,** the builder keeps every record in memory until batches settle again.
+Watch `builder.pending()`, and slow down new orders if it keeps growing.
+
+**After a restart,** the builder needs every record after the last settled one. So restore
+from a snapshot that is no newer than that point. Start calling `observe` at the first
+unsettled record.
+
+## Read deposits
+
+Deposits, withdrawals, and new markets start on the chain. Your code reads them and sends
+them to the engine as records, like orders.
+
+- **Read final blocks only.** If the chain drops a block after you used it, the engine has
+  money that does not exist.
+- **Announce each block.** Send `Input::ChainBlock` first, saying how many events follow.
+  The engine then notices if one is missing.
+- **After a restart, ask the engine.** `engine.chain_cursor()` tells you which block you were
+  on and how many of its events you had sent.
+
+## Withdrawals
+
+When a user asks to withdraw, the engine sets the money aside at once so it cannot be
+traded. If too much is locked in open orders, it cancels the newest ones to free it. If
+there is still not enough, it pays what it can.
+
+## Emergency stop
+
+The chain can switch the exchange to one of two modes:
+
+- **Draining:** no new orders. Cancels and withdrawals still work.
+- **Frozen:** trading stops, and users take their money out directly on the chain.
+
+`Input::Unfrozen` starts again from the balances on the chain. Open orders and unsettled
+trades are gone. Use the balances at the exact moment of that event, not at the end of its
+block, or later deposits in the block count twice.
+
+## More detail
+
+The [engine README](https://github.com/DuanTranHuy/clob-core/tree/main/clob-engine-core#readme)
+covers every input, output, and limit. For the full Rust API, run `cargo doc --open` in the
+repository.

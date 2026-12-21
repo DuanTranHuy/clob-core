@@ -1,0 +1,86 @@
+---
+title: Run it in a service
+description: The main loop, what to do when something fails, and how to restart.
+sidebar:
+  order: 5
+---
+
+## The main loop
+
+For each input, give it the next number, save it to disk, run it, then reply.
+
+```rust
+fn handle(engine: &mut Engine, journal: &mut Journal, input: Input, now_ms: u64) -> Vec<Output> {
+    let record = Record {
+        seq: engine.last_seq() + 1,
+        timestamp: now_ms.max(engine.last_timestamp()),
+        input,
+    };
+    journal.append(&record); // your code: returns once the record is safe on disk
+    engine.apply(&record).expect("fatal: stop the engine")
+}
+```
+
+<Aside type="danger" title="Save first, then run">
+
+If you run a record before saving it and the machine dies, a trade you already told users
+about is gone.
+
+</Aside>
+
+Numbers go up by one with no gaps, and time never goes back. The engine refuses anything
+else.
+
+## Rejected or broken?
+
+These look alike but are very different:
+
+- **A rejected order is normal.** Someone had too little money, or reused a `nonce`. You get
+  an `OrderRejected` output. Tell the user and carry on.
+- **An `Err` from `apply` is not.** Your records and the engine no longer agree. Stop the
+  engine and find out why. Do not skip the record, and do not keep using that engine.
+
+## Stop orders need a push
+
+A trade can set off stop orders. They wait until you run them, each as its own record:
+
+```rust
+while engine.mode() == EngineMode::Active && engine.has_triggered() {
+    // Send one `Input::RunTriggeredStop` through the loop above.
+}
+```
+
+Check the mode too. While the exchange is stopped, nothing leaves the queue and the loop
+would never end. Let other orders in between, so a long line of stops does not block
+everyone.
+
+## Restart faster with snapshots
+
+Running the whole history again gets slow. A snapshot is a saved copy of the engine, so you
+only run what came after it.
+
+```rust
+// Save. Keep the record number next to the bytes.
+let bytes = encode_snapshot(&engine);
+let seq = engine.last_seq();
+
+// Restore, then run every record after `seq`.
+let snapshot = decode_snapshot(&bytes, seq).expect("the snapshot is damaged");
+let mut engine = snapshot.engine.with_fill_cap(fill_cap);
+for record in later_records {
+    engine.apply(record).expect("fatal: stop the engine");
+}
+```
+
+Three things to know:
+
+- **Keep your records.** A new version of the library may refuse old snapshots, and there is
+  no converter. Check the
+  [changelog](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/CHANGELOG.md)
+  before you upgrade.
+- **Save your `FillCap`.** It limits how many trades one order can make. It is not in the
+  snapshot, and it must never change for the same history.
+- **Snapshots take time.** Up to about half a second in our largest test. Make them on a
+  copy of the engine on another machine, not on the thread that matches orders.
+
+Next: [Settle on a chain](/settlement/).

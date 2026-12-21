@@ -1,0 +1,62 @@
+---
+title: Vị trí trong hệ thống
+description: Thư viện làm gì, bạn làm gì, và vì sao chạy lại được y hệt.
+sidebar:
+  order: 4
+---
+
+clob-core nằm ở giữa sàn giao dịch. Bạn xây các phần xung quanh.
+
+<pre class="mermaid">{`
+flowchart TD
+  U["Người dùng"] --> A["API của bạn: kiểm tra ai đang gửi"]
+  A --> Q["Hàng đợi của bạn: xếp mọi thứ theo thứ tự"]
+  Q --> J["Nhật ký của bạn: lưu xuống đĩa"]
+  J --> E["clob-core"]
+  E --> R["API của bạn: báo kết quả cho người dùng"]
+  E --> S["Phần quyết toán của bạn: chuyển tiền thật"]
+`}</pre>
+
+## Ai làm việc gì
+
+| clob-core | Bạn |
+| --- | --- |
+| Khớp lệnh | Kiểm tra chữ ký và đăng nhập |
+| Theo dõi số dư | Giữ tiền thật |
+| Chuyển trạng thái thành byte | Lưu xuống đĩa |
+| Chuẩn bị quyết toán | Gửi lên chain |
+
+<Aside type="danger" title="Engine tin bạn hoàn toàn">
+
+Engine không kiểm tra chữ ký. Bạn đưa vào một lệnh ghi tên Alice, nó sẽ dùng tiền của Alice.
+Hãy kiểm tra ai gửi lệnh trước đã.
+
+</Aside>
+
+## Vì sao mọi thứ xếp thành một hàng
+
+Engine không nhìn đồng hồ, đĩa hay mạng. Nó chỉ biết những record bạn đưa vào, theo thứ tự. Vì
+vậy cùng điểm bắt đầu và cùng các record thì luôn ra cùng kết quả.
+
+Một quy tắc này cho bạn ba thứ:
+
+- **Khôi phục khi sập.** Chạy lại các record đã lưu là về đúng chỗ cũ.
+- **Dự phòng.** Máy thứ hai chạy cùng các record sẽ có cùng số dư.
+- **Bằng chứng.** Ai có các record cũng kiểm tra lại được từng giao dịch.
+
+Muốn so hai máy, hãy so `engine.state_hash()` sau cùng một record. Hash giống nhau thì mọi thứ
+khác cũng giống nhau.
+
+<Aside type="caution">
+
+Mọi máy phải dùng cùng phiên bản thư viện và cùng `FillCap` (số lần khớp tối đa của một lệnh).
+Đổi một trong hai là kết quả có thể khác.
+
+</Aside>
+
+## Một engine, một thread
+
+Cho mỗi engine một thread riêng và đưa vào từng record một. Việc chậm như kiểm tra chữ ký hay
+ghi đĩa thì làm ở thread khác.
+
+Tiếp theo: [Chạy trong dịch vụ thật](/vi/run-in-a-service/).

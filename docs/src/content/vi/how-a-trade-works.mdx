@@ -1,0 +1,49 @@
+---
+title: Một giao dịch diễn ra thế nào
+description: Đi theo một giao dịch, từ lệnh đầu tiên đến số dư cuối cùng.
+sidebar:
+  order: 2
+---
+
+**Sổ lệnh** là danh sách những người đang chờ mua hoặc bán, mỗi người ra một giá. Khi lệnh mới
+hợp với một người đang chờ, hai bên giao dịch với nhau.
+
+## Từng bước một
+
+Alice có 10 coin. Bob có 1.000 tiền. Ví dụ này không tính phí.
+
+**1. Alice rao bán 5 coin, giá 50 mỗi coin.** Chưa ai mua, nên lệnh nằm chờ trong sổ. 5 coin
+đó bị khóa: vẫn là của Alice, nhưng chưa dùng vào việc khác được.
+
+**2. Bob muốn mua 2 coin, trả cao nhất là 52.** Alice đang bán giá 50, nên hai bên khớp.
+
+- Giá khớp là 50, không phải 52. Lệnh nằm chờ trước quyết định giá.
+- Bob nhận 2 coin và trả 100 tiền.
+- Lệnh của Alice còn 3 coin, tiếp tục nằm chờ.
+
+**3. Alice hủy phần còn lại.** 3 coin đang khóa được mở ra.
+
+| | Coin của Alice | Tiền của Alice | Coin của Bob | Tiền của Bob |
+| --- | --- | --- | --- | --- |
+| Ban đầu | 10 | 0 | 0 | 1.000 |
+| Sau khi khớp | 8 (khóa 3) | 100 | 2 | 900 |
+| Sau khi hủy | 8 | 100 | 2 | 900 |
+
+## Ai được khớp trước
+
+Nếu nhiều người cùng bán, giá thấp nhất khớp trước. Cùng giá thì ai đến trước khớp trước. Bên
+mua thì ngược lại: giá cao nhất khớp trước.
+
+## Những từ bạn sẽ gặp
+
+| Từ | Nghĩa |
+| --- | --- |
+| Maker | Người có lệnh nằm chờ sẵn. Ở đây là Alice. |
+| Taker | Người có lệnh mới khớp vào. Ở đây là Bob. |
+| Fill | Một lần khớp. Lệnh lớn có thể khớp nhiều lần. |
+| Base và quote | Thứ được mua bán, và thứ dùng để tính giá. Ở đây là coin và tiền. |
+
+Lệnh **được nhận** (accepted) chưa chắc đã **khớp** (filled). Được nhận là đã qua các bước kiểm
+tra. Khớp là đã mua bán xong.
+
+Tiếp theo: [Lệnh và phí](/vi/orders-and-fees/).

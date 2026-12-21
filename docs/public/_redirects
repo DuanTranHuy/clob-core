@@ -1,0 +1,17 @@
+# The pages were merged. Old links go to the page that covers them now.
+/concepts/orders-and-controls/ /orders-and-fees/ 301
+/concepts/units-and-fees/ /orders-and-fees/ 301
+/concepts/* /how-it-fits/ 301
+/guides/settlement-batches/ /settlement/ 301
+/guides/follow-the-chain/ /settlement/ 301
+/guides/* /run-in-a-service/ 301
+/reference/* /settlement/ 301
+/performance/ / 301
+/vi/concepts/orders-and-controls/ /vi/orders-and-fees/ 301
+/vi/concepts/units-and-fees/ /vi/orders-and-fees/ 301
+/vi/concepts/* /vi/how-it-fits/ 301
+/vi/guides/settlement-batches/ /vi/settlement/ 301
+/vi/guides/follow-the-chain/ /vi/settlement/ 301
+/vi/guides/* /vi/run-in-a-service/ 301
+/vi/reference/* /vi/settlement/ 301
+/vi/performance/ /vi/ 301

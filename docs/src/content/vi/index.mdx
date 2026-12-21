@@ -1,53 +1,45 @@
 ---
 title: clob-core
-description: Core sổ lệnh giới hạn trung tâm (CLOB) tất định viết bằng Rust. Core khớp lệnh, dựng batch quyết toán và mã hóa snapshot, không có I/O.
+description: Thư viện Rust để khớp lệnh mua bán cho sàn giao dịch.
 sidebar:
   label: Giới thiệu
 ---
 
-Một engine khớp lệnh tất định cho sổ lệnh giới hạn trung tâm (CLOB), viết bằng Rust.
-Bạn đưa vào các record có thứ tự. Engine trả về các lệnh khớp (fill), xác nhận (ack) và
-batch quyết toán.
+clob-core là thư viện Rust để khớp lệnh mua và bán. Bạn gửi lệnh vào. Nó tìm người mua và
+người bán hợp nhau, cập nhật số dư, rồi báo lại chuyện gì đã xảy ra.
 
-Core không có I/O, không đọc đồng hồ và không dùng số ngẫu nhiên. Cùng một chuỗi record
-luôn cho cùng một state, giống nhau từng byte, trên mọi máy.
+Thư viện không có server, database hay phần mạng. Bạn tự thêm những phần đó.
 
 <pre class="mermaid">{`
-flowchart TD
-  A["record theo thứ tự"] --> B["Engine::apply"]
-  B --> C["output (fill, ack, hủy lệnh)"]
-  B --> D["BatchBuilder"]
-  D --> E["batch quyết toán đã bù trừ"]
-  B --> F["encode_snapshot"]
-  F --> G["byte bạn lưu lại"]
+flowchart LR
+  A["lệnh, tiền nạp, hủy lệnh"] --> B["clob-core"]
+  B --> C["giao dịch, lệnh bị từ chối, số dư mới"]
 `}</pre>
 
-## Hai crate
+## Có hợp với bạn không?
 
-| Crate | Là gì |
-| --- | --- |
-| `clob-engine-core` | Engine khớp lệnh, bộ dựng batch quyết toán và mã hóa snapshot. |
-| `clob-primitives` | Các kiểu dữ liệu wire (market, asset, batch quyết toán) và kiểm tra batch thuần. Crate này là `no_std` khi không bật feature `std`. |
+**Hợp** nếu bạn đang làm một sàn giao dịch, tự lo server, lưu trữ và API, và cần một sổ lệnh
+làm sẵn. Có hỗ trợ quyết toán lên blockchain.
 
-## Core làm gì, và bạn cần mang gì
+**Không hợp** nếu bạn cần một sàn hoàn chỉnh, hoặc cần vay ký quỹ và hợp đồng tương lai. Ở
+đây, mọi người chỉ mua bán thứ mình đang có.
 
-| Core làm | Bạn cung cấp |
-| --- | --- |
-| Khớp lệnh ưu tiên giá-thời gian trên số market bất kỳ | Kiểm tra chữ ký (core chỉ thấy một `Signer`) |
-| Sổ cái số dư: tiền khả dụng và tiền bị khóa theo từng tài khoản và asset | Lưu trữ: journal các record và file snapshot |
-| Kiểm soát lệnh, cấp quyền cho agent, sửa lệnh (amend) và lệnh stop | Sắp thứ tự: `seq` và `timestamp` của mỗi record |
-| Bù trừ các fill và kết quả rút tiền thành batch quyết toán | Mạng: một API phía trước, và một chain hoặc sổ cái khác phía sau |
-| Byte snapshot kèm version, checksum và state hash | Lưu ký: core chỉ theo dõi số dư, không giữ tiền |
+## Bạn có gì
 
-Thư viện không có code `unsafe`, không có thread và không có async. Một engine là một
-state machine: chạy nó trên một thread và đưa vào từng record một.
+- **Sổ lệnh.** Lệnh limit, market và stop. Giá tốt nhất khớp trước, cùng giá thì ai đến trước
+  khớp trước.
+- **Số dư.** Lệnh khóa sẵn số tiền nó cần, nên không ai tiêu một khoản hai lần.
+- **Chạy lại y hệt.** Đưa vào đúng lịch sử cũ thì ra đúng kết quả cũ. Nhờ vậy bạn khôi phục
+  được khi máy sập.
+- **Quyết toán.** Nhiều giao dịch được cộng gộp thành vài thay đổi số dư, sẵn sàng gửi lên
+  chain.
 
-## Đọc tiếp
+Trên một nhân của Apple M2 Pro, thư viện xử lý khoảng 1,38 triệu lệnh mỗi giây. Xem
+[cách đo](https://github.com/DuanTranHuy/clob-core/tree/main/clob-engine-core#performance).
+
+## Bắt đầu từ đây
 
 <CardGrid>
-  <LinkCard title="Bắt đầu nhanh" description="Tạo một market, nạp tiền cho hai tài khoản và cho hai lệnh khớp nhau." href="/vi/quickstart/" />
-  <LinkCard title="Khái niệm" description="Tính tất định, vị trí của core trong hệ thống, lệnh và đơn vị." href="/vi/concepts/" />
-  <LinkCard title="Hướng dẫn" description="Vòng lặp apply, snapshot và khôi phục, quyết toán và input từ chain." href="/vi/guides/" />
-  <LinkCard title="Tham chiếu" description="Mọi input, output, lý do từ chối, lỗi và giới hạn." href="/vi/reference/" />
-  <LinkCard title="Hiệu năng và bộ nhớ" description="Thông lượng đã đo và những thứ tăng dần khi sử dụng." href="/vi/performance/" />
+  <LinkCard title="Bắt đầu nhanh" description="Tạo giao dịch đầu tiên bằng một chương trình nhỏ." href="/vi/quickstart/" />
+  <LinkCard title="Một giao dịch diễn ra thế nào" description="Chưa quen với sổ lệnh? Đi theo một giao dịch từ đầu đến cuối." href="/vi/how-a-trade-works/" />
 </CardGrid>

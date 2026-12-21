@@ -1,18 +1,11 @@
 ---
 title: Bắt đầu nhanh
-description: Thêm các crate vào project, tạo một market, nạp tiền cho hai tài khoản và cho hai lệnh khớp nhau.
+description: Tạo giao dịch đầu tiên bằng một chương trình nhỏ.
 sidebar:
   order: 1
 ---
 
-Sau bài này bạn sẽ có một chương trình khớp hai lệnh, khôi phục từ snapshot và dựng một
-batch quyết toán.
-
-## Điều kiện cần
-
-- Rust toolchain có Cargo. Repository ghim sẵn phiên bản riêng trong `rust-toolchain.toml`.
-
-## Các bước
+Alice bán 2 coin. Bob mua. Máy bạn cần cài sẵn [Rust](https://rust-lang.org/tools/install/).
 
 <Steps>
 
@@ -25,9 +18,7 @@ cd clob-demo
 
 </Step>
 
-<Step title="Thêm các crate">
-
-Khai báo phụ thuộc vào một release tag trong `Cargo.toml`:
+<Step title="Thêm thư viện">
 
 ```toml title="Cargo.toml"
 [dependencies]
@@ -39,90 +30,82 @@ clob-primitives = { git = "https://github.com/DuanTranHuy/clob-core", tag = "v0.
 
 <Step title="Viết chương trình">
 
-Thay nội dung `src/main.rs`:
-
 ```rust title="src/main.rs"
 use clob_engine_core::{
-    decode_snapshot, encode_snapshot, AccountId, BatchBuilder, BatchLimits, Engine, Input,
-    OrderKind, Output, PlaceOrder, Record, Side, Signer, TimeInForce,
+    AccountId, Engine, Input, OrderKind, Output, PlaceOrder, Record, Side, Signer, TimeInForce,
 };
 use clob_primitives::{AssetKind, MarketConfig};
 
+const COIN: AssetKind = AssetKind::Asset(1);
+const CASH: AssetKind = AssetKind::Native;
+
 fn main() {
-    let (maker, taker) = (AccountId([1; 20]), AccountId([2; 20]));
-    let config = MarketConfig {
-        base: AssetKind::Asset(1),
-        quote: AssetKind::Native,
-        tick_size: 10,
-        lot_size: 100,
-        maker_fee_bps: 10,
-        taker_fee_bps: 20,
-        enabled: true,
-        band_up_bps: 0,
-        band_down_bps: 0,
-        max_open_orders: 100,
-    };
-    let order = |account, side, nonce| PlaceOrder {
-        account,
-        market: 0,
-        side,
-        kind: OrderKind::Limit,
-        tif: TimeInForce::Gtc,
-        price_ticks: 50,
-        qty_lots: 2,
-        nonce,
-        expiry: u64::MAX,
-        signer: Signer::Account,
-    };
+    let alice = AccountId([1; 20]);
+    let bob = AccountId([2; 20]);
+
     let inputs = [
+        // Set up the exchange and one market, COIN priced in CASH.
         Input::TreasurySet { account: AccountId([9; 20]) },
         Input::FeeAccountSet { account: AccountId([8; 20]) },
         Input::MarketCreated {
             id: 0,
-            config,
+            config: market(),
             initial_price_ticks: 50,
             base_amount: 1,
             quote_amount: 1,
             base_credited: 0,
             quote_credited: 0,
         },
-        Input::Deposited { who: maker, asset: config.base, amount: 1_000 },
-        Input::Deposited { who: taker, asset: config.quote, amount: 10_000 },
-        Input::PlaceOrder(order(maker, Side::Sell, 1)),
-        Input::PlaceOrder(order(taker, Side::Buy, 1)),
+        // Give Alice coins and Bob cash.
+        Input::Deposited { who: alice, asset: COIN, amount: 10 },
+        Input::Deposited { who: bob, asset: CASH, amount: 1_000 },
+        // Alice sells 2 coins at 50. Bob buys them.
+        Input::PlaceOrder(limit_order(alice, Side::Sell, 2, 50)),
+        Input::PlaceOrder(limit_order(bob, Side::Buy, 2, 50)),
     ];
 
     let mut engine = Engine::default();
-    let mut builder = BatchBuilder::new(engine.epoch(), 0, 0);
     for (seq, input) in (1..).zip(inputs) {
         let record = Record { seq, timestamp: 1_000 + seq, input };
-        // An `Err` here is fatal: stop applying records and alert.
-        let outputs = engine.apply(&record).expect("the records are valid");
-        builder.observe(&record, &outputs).expect("the records are in order");
-        for output in &outputs {
+        let outputs = engine.apply(&record).expect("fatal: stop the engine");
+        for output in outputs {
             if let Output::Fill(fill) = output {
-                println!("fill: {} lots at {} ticks", fill.qty_lots, fill.price_ticks);
+                println!("traded {} coins at {}", fill.qty_lots, fill.price_ticks);
             }
         }
     }
 
-    // A snapshot restores the same state, checked by its hash.
-    let bytes = encode_snapshot(&engine);
-    let restored = decode_snapshot(&bytes, engine.last_seq()).expect("the bytes are intact");
-    assert_eq!(restored.engine.state_hash(), engine.state_hash());
-    println!("snapshot: {} bytes at seq {}", bytes.len(), restored.seq);
+    println!("Alice has {} cash", engine.balance(&alice, CASH).available);
+    println!("Bob has {} coins", engine.balance(&bob, COIN).available);
+}
 
-    // One batch nets the seven records for the chain.
-    let limits = BatchLimits { max_deltas: 10_000, max_withdrawals: 100 };
-    let batches = builder.build(limits).expect("the records fit");
-    for batch in &batches {
-        println!(
-            "batch {}: records {} to {}, {} deltas",
-            batch.batch_id,
-            batch.seq_start,
-            batch.seq_end,
-            batch.deltas.len()
-        );
+fn market() -> MarketConfig {
+    MarketConfig {
+        base: COIN,
+        quote: CASH,
+        tick_size: 1,
+        lot_size: 1,
+        maker_fee_bps: 0,
+        taker_fee_bps: 0,
+        enabled: true,
+        band_up_bps: 0,
+        band_down_bps: 0,
+        max_open_orders: 100,
+    }
+}
+
+fn limit_order(account: AccountId, side: Side, qty_lots: u64, price_ticks: u64) -> PlaceOrder {
+    PlaceOrder {
+        account,
+        market: 0,
+        side,
+        kind: OrderKind::Limit,
+        tif: TimeInForce::Gtc,
+        price_ticks,
+        qty_lots,
+        nonce: 1,
+        expiry: u64::MAX,
+        signer: Signer::Account,
     }
 }
 ```
@@ -135,20 +118,24 @@ fn main() {
 cargo run
 ```
 
+```text
+traded 2 coins at 50
+Alice has 100 cash
+Bob has 2 coins
+```
+
 </Step>
 
 </Steps>
 
-## Kết quả mong đợi
+## Chuyện gì vừa xảy ra
 
-```text
-fill: 2 lots at 50 ticks
-snapshot: 584 bytes at seq 7
-batch 1: records 1 to 7, 6 deltas
-```
+- Mọi thứ đi vào đều là một **record** có đánh số: 1, 2, 3, v.v. Cài đặt sàn, nạp tiền hay đặt
+  lệnh đều làm như nhau.
+- `engine.apply` chạy một record và trả về những gì đã xảy ra. Ở đây là một giao dịch.
+- Số dư tự thay đổi. Alice nhận tiền, Bob nhận coin.
 
-Lệnh mua cắt qua lệnh bán đang chờ, nên hai lot được khớp ở giá của maker là 50 tick.
+Bản demo này không có đăng nhập, không lưu gì cả, và tiền nạp là giả. Dịch vụ thật phải lo đủ
+ba việc đó. Xem [Chạy trong dịch vụ thật](/vi/run-in-a-service/).
 
-## Bước tiếp theo
-
-[Apply record](/vi/guides/apply-records/): vòng lặp mà mọi service quanh core đều chạy.
+Tiếp theo: [Một giao dịch diễn ra thế nào](/vi/how-a-trade-works/).

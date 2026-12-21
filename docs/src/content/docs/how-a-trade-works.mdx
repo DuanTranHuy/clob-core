@@ -1,0 +1,49 @@
+---
+title: How a trade works
+description: Follow one trade from the first order to the final balances.
+sidebar:
+  order: 2
+---
+
+An **order book** is a list of people waiting to buy or sell. Each one has named a price. When
+a new order matches someone who is waiting, they trade.
+
+## One trade, step by step
+
+Alice has 10 coins. Bob has 1,000 cash. There are no fees in this example.
+
+**1. Alice offers 5 coins at 50 each.** Nobody is buying yet, so her order waits on the
+book. Her 5 coins are locked: still hers, but she cannot use them elsewhere.
+
+**2. Bob wants 2 coins and will pay up to 52.** Alice is asking 50, so they trade.
+
+- The price is 50, not 52. The order that was waiting sets the price.
+- Bob gets 2 coins and pays 100 cash.
+- Alice's order stays on the book with 3 coins left.
+
+**3. Alice cancels the rest.** Her 3 locked coins are free again.
+
+| | Alice's coins | Alice's cash | Bob's coins | Bob's cash |
+| --- | --- | --- | --- | --- |
+| Start | 10 | 0 | 0 | 1,000 |
+| After the trade | 8 (3 locked) | 100 | 2 | 900 |
+| After the cancel | 8 | 100 | 2 | 900 |
+
+## Who goes first
+
+If several people are selling, the lowest price trades first. At the same price, whoever
+came first goes first. For buyers, the highest price goes first.
+
+## Words you will see
+
+| Word | Meaning |
+| --- | --- |
+| Maker | The person whose order was waiting. Here, Alice. |
+| Taker | The person whose new order matched it. Here, Bob. |
+| Fill | One trade. A big order can have many fills. |
+| Base and quote | What is traded, and what it is priced in. Here, coins and cash. |
+
+An order can be **accepted** without being **filled**. Accepted means it passed the checks.
+Filled means it traded.
+
+Next: [Orders and fees](/orders-and-fees/).

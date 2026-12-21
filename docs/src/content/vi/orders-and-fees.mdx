@@ -1,0 +1,67 @@
+---
+title: Lệnh và phí
+description: Các loại lệnh, các giới hạn an toàn, và cách tính giá và phí.
+sidebar:
+  order: 3
+---
+
+## Các loại lệnh
+
+| Lệnh | Làm gì |
+| --- | --- |
+| Limit | Khớp ở giá bạn đặt hoặc tốt hơn. |
+| Market | Khớp ngay với giá tốt nhất đang có. |
+| Stop | Chờ thị trường chạm một mức giá, rồi thành lệnh limit hoặc market. |
+
+<Aside type="caution" title="Lệnh market chấp nhận mọi giá">
+
+Khi ít người bán, lệnh mua market có thể khớp ở giá rất xấu. Để tránh, hãy đặt biên độ giá cho
+thị trường (xem bên dưới), hoặc dùng lệnh limit với `Ioc`.
+
+</Aside>
+
+## Khi lệnh limit chưa khớp hết
+
+| Cài đặt | Chuyện gì xảy ra |
+| --- | --- |
+| `Gtc` | Phần còn lại nằm chờ đến khi khớp hoặc bị hủy. |
+| `Ioc` | Phần còn lại bị hủy. |
+| `Fok` | Khớp hết ngay, hoặc không khớp gì. |
+| `PostOnly` | Chỉ nằm chờ. Nếu sẽ khớp ngay thì bị từ chối. |
+
+Một lệnh khớp tối đa 1.024 lần. Chạm mức đó thì phần còn lại bị hủy, kể cả với `Gtc`.
+
+`expiry` (hạn của lệnh) chỉ được kiểm tra lúc lệnh đi vào. Lệnh đang nằm chờ không tự hết hạn.
+
+## An toàn có sẵn
+
+- **Không tự mua bán với mình.** Nếu lệnh mới gặp lệnh cũ của chính bạn, lệnh cũ bị hủy.
+- **Biên độ giá.** Thị trường có thể chặn những mức giá quá xa lần khớp gần nhất. Mặc định
+  không chặn, bạn phải tự đặt.
+- **Giới hạn số lệnh.** Mỗi thị trường quy định một tài khoản được mở tối đa bao nhiêu lệnh.
+- **Không gửi lại được.** Mỗi lệnh có một số gọi là `nonce`. Dùng lại số cũ sẽ bị từ chối, nên
+  không ai gửi lại được lệnh cũ của bạn.
+- **Khóa giao dịch.** Người dùng có thể cho bot đặt lệnh thay mình. Khóa của bot không bao giờ
+  rút được tiền.
+
+## Giá và số lượng
+
+Engine chỉ dùng số nguyên, nên không có sai số làm tròn bất ngờ. Mỗi thị trường chọn hai đơn
+vị:
+
+- **lot** là lượng nhỏ nhất có thể mua bán;
+- **tick** là bước giá nhỏ nhất.
+
+Ví dụ một lot là 100 đơn vị coin (`lot_size`), một tick là 10 đơn vị tiền cho mỗi lot
+(`tick_size`). Mua 2 lot giá 50 tick thì nhận `2 × 100 = 200` đơn vị coin và trả
+`2 × 50 × 10 = 1.000` đơn vị tiền.
+
+## Phí
+
+Mỗi bên trả phí từ thứ mình nhận: người mua trả bằng coin, người bán trả bằng tiền. Phí đặt
+riêng cho từng thị trường, tính bằng `bps` (1 bps = 0,01%).
+
+Với phí 0,2% (20 bps), người mua ở trên trả `200 × 0,2% = 0,4`, làm tròn lên thành 1, và nhận
+199. Mỗi lần khớp làm tròn lên riêng, nên lệnh khớp hai lần trả ít nhất là 2.
+
+Tiếp theo: [Vị trí trong hệ thống](/vi/how-it-fits/).

@@ -1,0 +1,83 @@
+---
+title: Quyết toán lên chain
+description: Gửi kết quả giao dịch lên blockchain, và đọc tiền nạp về.
+sidebar:
+  order: 6
+---
+
+Không dùng blockchain thì bỏ qua trang này.
+
+Việc mua bán diễn ra trong engine, rất nhanh. Tiền thật nằm trên chain, chậm hơn nhiều. Vì vậy
+bạn không gửi từng giao dịch. Bạn cộng gộp nhiều giao dịch lại, rồi chỉ gửi thay đổi cuối cùng
+của từng tài khoản. Đó là một **batch**.
+
+Nếu Alice bán 5 coin rồi mua lại 3, chain chỉ thấy Alice bớt đi 2.
+
+## Gửi batch
+
+`BatchBuilder` lo việc cộng gộp:
+
+```rust
+// Start from the last batch the chain has settled.
+let mut builder = BatchBuilder::new(engine.epoch(), last_batch_id, last_seq);
+
+// After every record.
+builder.observe(&record, &outputs)?;
+
+// Every so often: get the batches and send them.
+let batches = builder.build(limits)?;
+
+// When the chain says a batch is final.
+builder.settled(last_batch_id, last_seq)?;
+```
+
+`limits` là cỡ batch lớn nhất mà chain của bạn nhận.
+
+<Aside type="danger" title="Chỉ gửi những gì đã lưu">
+
+Chỉ dựng batch từ các record đã nằm an toàn trên đĩa. Nếu không, khi máy sập, chain có thể giữ
+những giao dịch mà bạn đã mất.
+
+</Aside>
+
+**Khi chain ngừng chạy,** builder giữ mọi record trong bộ nhớ cho đến khi batch được quyết toán
+trở lại. Hãy theo dõi `builder.pending()`, và nhận lệnh mới chậm lại nếu số này cứ tăng.
+
+**Sau khi khởi động lại,** builder cần mọi record sau lần quyết toán gần nhất. Vì vậy hãy khôi
+phục từ một snapshot không mới hơn mốc đó. Bắt đầu gọi `observe` từ record đầu tiên chưa quyết
+toán.
+
+## Đọc tiền nạp
+
+Nạp tiền, rút tiền và mở thị trường mới đều bắt đầu trên chain. Code của bạn đọc chúng rồi gửi
+vào engine thành record, giống như lệnh.
+
+- **Chỉ đọc block đã chốt (final).** Nếu chain bỏ một block bạn đã dùng, engine sẽ có số tiền
+  không tồn tại.
+- **Báo trước từng block.** Gửi `Input::ChainBlock` trước, ghi rõ có bao nhiêu sự kiện theo sau.
+  Nhờ vậy engine biết nếu thiếu sự kiện nào.
+- **Khởi động lại thì hỏi engine.** `engine.chain_cursor()` cho biết bạn đang ở block nào và đã
+  gửi bao nhiêu sự kiện của block đó.
+
+## Rút tiền
+
+Khi người dùng xin rút, engine tách số tiền đó ra ngay để không dùng mua bán được nữa. Nếu quá
+nhiều tiền đang khóa trong lệnh, engine hủy các lệnh mới nhất để mở khóa. Vẫn không đủ thì trả
+được bao nhiêu trả bấy nhiêu.
+
+## Dừng khẩn cấp
+
+Chain có thể chuyển sàn sang một trong hai chế độ:
+
+- **Draining:** không nhận lệnh mới. Vẫn hủy lệnh và rút tiền được.
+- **Frozen:** ngừng giao dịch, người dùng tự rút tiền trực tiếp trên chain.
+
+`Input::Unfrozen` bắt đầu lại từ số dư trên chain. Các lệnh đang mở và giao dịch chưa quyết toán
+sẽ mất. Hãy dùng số dư đúng lúc sự kiện đó xảy ra, không phải lúc hết block. Nếu không, tiền nạp
+đến sau trong cùng block sẽ bị tính hai lần.
+
+## Xem chi tiết hơn
+
+[README của engine](https://github.com/DuanTranHuy/clob-core/tree/main/clob-engine-core#readme)
+(tiếng Anh) liệt kê mọi input, output và giới hạn. Muốn xem toàn bộ Rust API, chạy
+`cargo doc --open` trong repo.
