@@ -75,8 +75,8 @@ pub enum TimeInForce {
 pub enum OrderKind {
 	/// Trades at `price_ticks` or better; the unfilled rest follows the TIF.
 	Limit,
-	/// `price_ticks` is 0 and there is no price protection: it takes the best opposite
-	/// prices and never rests, whatever its TIF (post-only is rejected). A market buy spends
+	/// `price_ticks` is 0, so the order names no limit: it takes the best opposite prices,
+	/// stopping only at the market's price band if one is set, and never rests, whatever its TIF (post-only is rejected). A market buy spends
 	/// at most the buyer's available quote.
 	Market,
 }

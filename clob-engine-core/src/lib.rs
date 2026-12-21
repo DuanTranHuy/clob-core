@@ -9,8 +9,48 @@
 //! records to the same state gives the same outputs and the same [`Engine::state_hash`], on
 //! any machine. An `Err` from `apply` is fatal: stop applying records. Replay reproduces it.
 //!
-//! Storing records is the caller's job: keep them in order, apply each once it is durable,
-//! and snapshot with [`encode_snapshot`] to replay only the tail after a restart.
+//! # Running it in a service
+//!
+//! The engine does the matching. Storage, the network, and signatures are the caller's job:
+//!
+//! 1. Check who signed an action. The engine trusts every input it is given.
+//! 2. Put all inputs in one order. `seq` goes up by one and `timestamp` never goes back.
+//! 3. Save the record to disk, then call [`Engine::apply`], then answer the user.
+//! 4. While [`Engine::has_triggered`] is true and [`Engine::mode`] is `Active`, add
+//!    [`Input::RunTriggeredStop`] records. Let other records in between.
+//!
+//! An [`Output::OrderRejected`] is a normal answer. An `Err` from `apply` is not: the engine's
+//! state is then unspecified, so stop using it.
+//!
+//! # Restarting
+//!
+//! Load a snapshot with [`decode_snapshot`], set the same [`FillCap`] again with
+//! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`. Keep the
+//! records: a snapshot from another [`SNAPSHOT_VERSION`] is refused.
+//!
+//! To read a chain again from the right place, use [`Engine::chain_cursor`]. With no cursor,
+//! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
+//! Otherwise go back to its block and skip the first `seen` inputs, with no new
+//! [`Input::ChainBlock`].
+//!
+//! # Settling on a chain
+//!
+//! Give every applied record and its outputs to [`BatchBuilder::observe`]. Call
+//! [`BatchBuilder::build`] to get batches, and [`BatchBuilder::settled`] once the chain has
+//! finalized one.
+//!
+//! - Build only from records that are safe on disk.
+//! - Read only finalized blocks.
+//! - After a restart, the builder needs every record after the last settled one, so start from
+//!   a snapshot no newer than that.
+//! - The builder keeps records until they settle. If the chain stops, watch
+//!   [`BatchBuilder::pending`] and slow down intake.
+//!
+//! # Prices, amounts, and fees
+//!
+//! Prices are whole ticks and quantities are whole lots. `q` lots at `p` ticks move
+//! `q * lot_size` of the base asset and `p * q * tick_size` of the quote asset. Each side pays
+//! its fee from the asset it receives, rounded up for every fill.
 //!
 //! # Example
 //!

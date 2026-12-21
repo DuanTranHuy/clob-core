@@ -1,35 +1,30 @@
 # clob-primitives
 
-Wire types and pure validation shared by an on-chain CLOB pallet and its off-chain
-matching engine:
+[![crates.io](https://img.shields.io/crates/v/clob-primitives.svg)](https://crates.io/crates/clob-primitives)
+[![Documentation](https://docs.rs/clob-primitives/badge.svg)](https://docs.rs/clob-primitives)
 
-- `AssetKind`, `MarketConfig`, and `MarketId`: what a market trades and its rules
-  (tick and lot sizes, fees, price bands, open-order cap). `MarketConfig::is_valid` and
-  `MarketConfig::band_bounds` are the checks both sides apply.
-- `Batch`, `Delta`, and `WithdrawAnswer`: one settlement batch, the net balance changes
-  and withdraw answers the engine sends to the chain for a range of records.
-- `check_shape` and `apply_delta`: the pure batch checks. A batch's seq range is ordered,
-  its deltas are strictly sorted and non-zero and net to zero per asset, and its withdraw
-  ids are unique; a delta never takes a balance below zero or past `u128`.
+The types that [`clob-engine-core`](https://crates.io/crates/clob-engine-core) shares with the
+blockchain it settles on: assets, markets, and settlement batches. It also has the checks both
+sides run on a batch.
 
-Every type is SCALE-encoded (`parity-scale-codec`) with `scale-info` metadata.
+If you only want the matching engine, start with `clob-engine-core`.
 
-## `no_std`
+## [Change log](https://github.com/DuanTranHuy/clob-core/blob/main/clob-primitives/CHANGELOG.md)
 
-The crate is `no_std` without its default `std` feature, so a Substrate runtime can use
-it:
+## Usage
+
+Add this to your `Cargo.toml`:
 
 ```toml
-clob-primitives = { git = "...", tag = "v0.1.0", default-features = false }
+[dependencies]
+clob-primitives = "0.1"
 ```
 
-## Test vectors
+## Flags
 
-`tests/vectors/batches.jsonl` (written by hand) and `tests/vectors/random.jsonl`
-(generated) are batch cases with the expected result. After a change to the rules,
-regenerate the random ones with
-`UPDATE_VECTORS=1 cargo test --release -p clob-primitives --test batch_vectors`.
+- `std`: Uses the standard library (enabled by default). Turn it off to use the crate in a
+  `no_std` blockchain runtime.
 
 ## License
 
-Apache-2.0.
+Licensed under the [Apache License, Version 2.0](https://github.com/DuanTranHuy/clob-core/blob/main/LICENSE).
