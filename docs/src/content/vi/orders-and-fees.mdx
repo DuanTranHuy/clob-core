@@ -29,7 +29,8 @@ thị trường (xem bên dưới), hoặc dùng lệnh limit với `Ioc`.
 | `Fok` | Khớp hết ngay, hoặc không khớp gì. |
 | `PostOnly` | Chỉ nằm chờ. Nếu sẽ khớp ngay thì bị từ chối. |
 
-Một lệnh khớp tối đa 1.024 lần. Chạm mức đó thì phần còn lại bị hủy, kể cả với `Gtc`.
+Mặc định, một lệnh khớp tối đa 1.024 lần (`FillCap`). Nếu bị giới hạn này chặn lại, phần còn
+lại bị hủy, kể cả với `Gtc`.
 
 `expiry` (hạn của lệnh) chỉ được kiểm tra lúc lệnh đi vào. Lệnh đang nằm chờ không tự hết hạn.
 

@@ -29,8 +29,8 @@ the market (below) to stop that, or send a limit order with `Ioc` instead.
 | `Fok` | All of it fills now, or none of it. |
 | `PostOnly` | It only ever waits. If it would trade right away, it is rejected. |
 
-One order can make at most 1,024 trades. If it reaches that, the rest is cancelled, even with
-`Gtc`.
+One order can make at most 1,024 trades by default (`FillCap`). If that limit cuts it short,
+the rest is cancelled, even with `Gtc`.
 
 `expiry` is only checked when an order arrives. It does not remove an order that is already
 waiting.

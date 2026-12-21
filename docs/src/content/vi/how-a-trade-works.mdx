@@ -10,7 +10,7 @@ hợp với một người đang chờ, hai bên giao dịch với nhau.
 
 ## Từng bước một
 
-Alice có 10 coin. Bob có 1.000 tiền. Ví dụ này không tính phí.
+Alice có 10 coin. Bob có 1.000 đơn vị tiền. Ví dụ này không tính phí.
 
 **1. Alice rao bán 5 coin, giá 50 mỗi coin.** Chưa ai mua, nên lệnh nằm chờ trong sổ. 5 coin
 đó bị khóa: vẫn là của Alice, nhưng chưa dùng vào việc khác được.
@@ -18,10 +18,10 @@ Alice có 10 coin. Bob có 1.000 tiền. Ví dụ này không tính phí.
 **2. Bob muốn mua 2 coin, trả cao nhất là 52.** Alice đang bán giá 50, nên hai bên khớp.
 
 - Giá khớp là 50, không phải 52. Lệnh nằm chờ trước quyết định giá.
-- Bob nhận 2 coin và trả 100 tiền.
+- Bob nhận 2 coin và trả 100 đơn vị tiền.
 - Lệnh của Alice còn 3 coin, tiếp tục nằm chờ.
 
-**3. Alice hủy phần còn lại.** 3 coin đang khóa được mở ra.
+**3. Alice hủy phần còn lại.** 3 coin còn lại được mở khóa.
 
 | | Coin của Alice | Tiền của Alice | Coin của Bob | Tiền của Bob |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,6 @@ mua thì ngược lại: giá cao nhất khớp trước.
 | Base và quote | Thứ được mua bán, và thứ dùng để tính giá. Ở đây là coin và tiền. |
 
 Lệnh **được nhận** (accepted) chưa chắc đã **khớp** (filled). Được nhận là đã qua các bước kiểm
-tra. Khớp là đã mua bán xong.
+tra. Khớp là đã có giao dịch.
 
 Tiếp theo: [Lệnh và phí](/vi/orders-and-fees/).
