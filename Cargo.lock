@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "clob-primitives"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "parity-scale-codec",
  "proptest",
