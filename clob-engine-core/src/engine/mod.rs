@@ -409,6 +409,16 @@ impl Engine {
 		self.balances.get(account, asset)
 	}
 
+	/// Whether the engine knows `account`: it holds a balance, or it has used a nonce before.
+	///
+	/// Refuse signed inputs from an account this is `false` for, and write no record of them.
+	/// It has no money to trade with, yet its first nonce would start a window of up to 2 KiB
+	/// that is kept for ever, and keys are free to make. A refused input spends no nonce, so
+	/// the same signature stays usable until it expires.
+	pub fn has_account(&self, account: &AccountId) -> bool {
+		self.nonces.contains_key(account) || self.balances.holds_any(account)
+	}
+
 	/// Every balance.
 	pub fn balances(&self) -> &Balances {
 		&self.balances

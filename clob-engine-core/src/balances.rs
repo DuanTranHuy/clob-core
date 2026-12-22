@@ -56,6 +56,15 @@ impl Balances {
 			.unwrap_or_default()
 	}
 
+	/// Whether `account` holds a non-zero balance of any asset.
+	pub(crate) fn holds_any(&self, account: &AccountId) -> bool {
+		// `Native` sorts first, so an account's first entry is at or after it.
+		self.entries
+			.range((*account, AssetKind::Native)..)
+			.next()
+			.is_some_and(|((owner, _), _)| owner == account)
+	}
+
 	/// Every non-zero balance, sorted by `(account, asset)`.
 	pub fn iter(&self) -> impl Iterator<Item = (&(AccountId, AssetKind), &Balance)> {
 		self.entries.iter()

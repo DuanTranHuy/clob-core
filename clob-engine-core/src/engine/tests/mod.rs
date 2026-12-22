@@ -9,6 +9,7 @@ mod cascade;
 mod chain;
 mod fok;
 mod frozen;
+mod has_account;
 mod huge_tick;
 mod open_counts;
 mod place;

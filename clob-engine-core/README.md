@@ -79,6 +79,8 @@ Each one is explained in the [documentation](https://docs.rs/clob-engine-core/la
 
 - **Check every input yourself.** The engine trusts what you give it. Verify each user's
   signature, and only send a deposit once the money has really arrived.
+- **Turn away accounts that never deposited.** Ask `Engine::has_account` before you save a signed
+  request. Every new signer takes up to 2 KiB that is never freed.
 - **Save each record to disk before you apply it,** and wait for the disk to confirm (`fsync`).
   Otherwise a crash can lose trades.
 - **Stop if `apply` returns an `Err`.** A rejected order is normal and is not an `Err`.
