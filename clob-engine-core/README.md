@@ -20,7 +20,8 @@ the storage, the network, and the signature checks.
 - **Balances:** deposits, withdrawals, and fees. An order locks the money it needs.
 - **Markets:** as many as you like, each with its own fees, price limits, and order limits.
 - **Safety:** no trading with yourself, no replayed orders, and an emergency freeze.
-- **Bot keys:** a user can let a key trade for them. It can never withdraw.
+- **Trading keys:** a user can let a second key trade for them, so the wallet does not have to sign
+  every order. It can never withdraw.
 - **Recovery:** save a snapshot, or replay your records to get the same state back.
 - **Settlement:** adds up many trades into small batches for a blockchain.
 - **Speed:** about 1.38 million limit orders per second in the `matching` benchmark, on one core
@@ -68,7 +69,7 @@ cargo run -p clob-engine-core --example first_trade
 | | Inputs |
 | --- | --- |
 | Trading | `PlaceOrder`, `PlaceStop`, `Amend`, `CancelOrder`, `CancelAll` |
-| Bot keys | `ApproveAgent`, `RevokeAgent` |
+| Trading keys | `ApproveAgent`, `RevokeAgent` |
 | Money | `Deposited`, `WithdrawRequested`, `Withdrawn`, `WithdrawFailed` |
 | Running the exchange | `MarketCreated`, `MarketUpdated`, `TreasurySet`, `FeeAccountSet`, `ModeChanged`, `EmergencyWithdrawn`, `Unfrozen` |
 | Your own code | `RunTriggeredStop`, `ChainBlock`, `BatchSettled`, `WithdrawRejected` |
@@ -82,7 +83,8 @@ Each one is explained in the [documentation](https://docs.rs/clob-engine-core/la
 - **Turn away accounts that never deposited.** Ask `Engine::has_account` before you save a signed
   request. Every new signer takes up to 2 KiB that is never freed.
 - **Use the time in milliseconds as the nonce,** the number that stops a request from being sent
-  twice. Random numbers do not work: a nonce can be at most a day ahead, or an hour for a trading key.
+  twice. Random numbers do not work: a nonce can be at most a day ahead, or an hour for a trading
+  key.
 - **Save each record to disk before you apply it,** and wait for the disk to confirm (`fsync`).
   Otherwise a crash can lose trades.
 - **Stop if `apply` returns an `Err`.** A rejected order is normal and is not an `Err`.

@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 const MAKER: AccountId = AccountId([1; 20]);
 const TAKER: AccountId = AccountId([2; 20]);
-const BOT: AgentId = [5; 32];
+const AGENT: AgentId = [5; 32];
 const BASE: AssetKind = AssetKind::Asset(1);
 const QUOTE: AssetKind = AssetKind::Native;
 
@@ -157,7 +157,7 @@ fn records() -> Vec<Record> {
 			account: MAKER,
 			agent_key: [4; 65],
 			key_type: 1,
-			agent_id: BOT,
+			agent_id: AGENT,
 			nonce: 1,
 			expiry: 1_000_000,
 		}),
@@ -172,7 +172,7 @@ fn records() -> Vec<Record> {
 		buy_stop(StopKind::Market, 54, 0, 5),
 		Input::PlaceOrder(limit(MAKER, Side::Sell, 52, 5, 6)),
 		Input::PlaceOrder(PlaceOrder {
-			signer: Signer::Agent(BOT),
+			signer: Signer::Agent(AGENT),
 			..limit(MAKER, Side::Buy, 48, 5, 7)
 		}),
 		Input::PlaceOrder(PlaceOrder {
