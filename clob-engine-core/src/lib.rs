@@ -128,6 +128,7 @@
 //! assert_eq!(engine.last_seq(), 7);
 //! ```
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod balances;

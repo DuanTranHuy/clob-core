@@ -9,6 +9,7 @@ All notable changes to `clob-primitives` are listed here. The format follows
 ### Added
 
 - `rust-version` 1.88.
+- `#![forbid(unsafe_code)]`: the crate never had any, and now the compiler checks it.
 
 ## [0.1.2] - 2026-12-22
 

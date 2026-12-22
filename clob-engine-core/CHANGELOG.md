@@ -19,6 +19,7 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 - `Engine::has_account`: lets a caller refuse signed inputs from accounts that never deposited,
   which would otherwise each take up to 2 KiB for ever.
 - `rust-version` 1.88.
+- `#![forbid(unsafe_code)]`: the crate never had any, and now the compiler checks it.
 - Docs: the largest supply an asset may have if its trades settle in batches.
 
 ## [0.1.2] - 2026-12-22
