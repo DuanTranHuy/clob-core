@@ -8,6 +8,7 @@ resolver = "2"
 [workspace.package]
 authors = ["DuanTranHuy"]
 edition = "2021"
+rust-version = "1.88"
 repository = "https://github.com/DuanTranHuy/clob-core"
 
 # Versions as in the source monorepo at export time.

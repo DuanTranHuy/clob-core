@@ -4,6 +4,22 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+`state_hash` and snapshot bytes are unchanged, and 0.1.x records replay to the same state.
+
+### Fixed
+
+- A market buy no longer stops the engine with `CoreError::Overflow` when the best ask is so high
+  that one lot costs more than `u128` holds. It needed a `tick_size` above 2^64 and no upper price
+  band. The rest of the order is now cancelled as `Unfilled`.
+
+### Added
+
+- `Engine::has_account`: lets a caller refuse signed inputs from accounts that never deposited,
+  which would otherwise each take up to 2 KiB for ever.
+- `rust-version` 1.88.
+
 ## [0.1.2] - 2026-12-22
 
 No change to the engine's behaviour, `state_hash`, or snapshot bytes.

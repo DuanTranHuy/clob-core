@@ -5,6 +5,7 @@ description = "The matching engine of a spot exchange: order book, balances, and
 license = "Apache-2.0"
 authors = { workspace = true }
 edition = { workspace = true }
+rust-version = { workspace = true }
 repository = { workspace = true }
 readme = "README.md"
 documentation = "https://docs.rs/clob-engine-core"
