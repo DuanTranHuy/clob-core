@@ -1,7 +1,8 @@
-//! Wire types and pure validation shared by the on-chain CLOB pallet and the off-chain
-//! matching engine: assets, market configs, settlement batches, and the batch shape checks.
+//! Shared types for `clob-engine-core`: assets, market configs, and settlement batches, plus the
+//! batch shape check and an overflow-safe balance update.
 //!
-//! `no_std` without the default `std` feature, so a runtime can use it.
+//! Any code that reads the engine's batches can use them, on a blockchain or not. Works in
+//! `no_std` without the default `std` feature.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
