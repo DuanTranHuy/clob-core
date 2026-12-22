@@ -11,14 +11,15 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 ### Fixed
 
 - A market buy no longer stops the engine with `CoreError::Overflow` when the best ask is so high
-  that one lot costs more than `u128` holds. It needed a `tick_size` above 2^64 and no upper price
-  band. The rest of the order is now cancelled as `Unfilled`.
+  that one lot costs more than `u128` holds, which needs a `tick_size` above 2^64. The rest of the
+  order is now cancelled as `Unfilled`.
 
 ### Added
 
 - `Engine::has_account`: lets a caller refuse signed inputs from accounts that never deposited,
   which would otherwise each take up to 2 KiB for ever.
 - `rust-version` 1.88.
+- Docs: the largest supply an asset may have if its trades settle in batches.
 
 ## [0.1.2] - 2026-12-22
 

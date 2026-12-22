@@ -7,7 +7,8 @@
 //! `timestamp`, so the core reads no clock, does no I/O, and uses no randomness. State lives
 //! in ordered maps, amounts are checked integers, and there are no floats. Applying the same
 //! records to the same state gives the same outputs and the same [`Engine::state_hash`], on
-//! any machine, as long as the [`FillCap`] is the same too. An `Err` from `apply` is fatal: stop applying records. Replay reproduces it.
+//! any machine, as long as the [`FillCap`] is the same too. An `Err` from `apply` is fatal: stop
+//! applying records. Replay reproduces it.
 //!
 //! # Running it in a service
 //!
@@ -56,6 +57,10 @@
 //! Prices are whole ticks and quantities are whole lots. `q` lots at `p` ticks move
 //! `q * lot_size` of the base asset and `p * q * tick_size` of the quote asset. Each side pays
 //! its fee from the asset it receives, rounded up for every fill.
+//!
+//! Batches carry signed `i128` changes. If you settle in batches, list only assets whose whole
+//! supply is at most `i128::MAX` (about 1.7e38) of their smallest units. Above that a trade can
+//! apply here and then never settle.
 //!
 //! # Example
 //!

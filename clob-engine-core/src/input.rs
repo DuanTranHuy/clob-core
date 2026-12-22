@@ -204,7 +204,9 @@ pub enum Input {
 		/// Quote units credited to the treasury's ledger, at most `quote_amount`.
 		quote_credited: u128,
 	},
-	/// A market's fees, bands, limits, or `enabled` flag changed; its units may not.
+	/// A market's fees, bands, limits, or `enabled` flag changed; its units may not. Before
+	/// removing a price band, disable the market: that drops its waiting stops. A stop-market
+	/// that is still waiting would run with no limit on its price.
 	MarketUpdated {
 		/// The market.
 		id: MarketId,

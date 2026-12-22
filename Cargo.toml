@@ -11,7 +11,6 @@ edition = "2021"
 rust-version = "1.88"
 repository = "https://github.com/DuanTranHuy/clob-core"
 
-# Versions as in the source monorepo at export time.
 [workspace.dependencies]
 clob-primitives = { path = "clob-primitives", version = "0.1.1", default-features = false }
 crc32fast = "1.5"
