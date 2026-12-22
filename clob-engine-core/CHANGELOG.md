@@ -6,7 +6,18 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 
 ## [Unreleased]
 
-`state_hash` and snapshot bytes are unchanged, and 0.1.x records replay to the same state.
+Breaking: `RejectReason` has a new variant, and nonces have an upper limit. The snapshot format is
+unchanged. 0.1.x records replay to the same state unless they hold a nonce above the new limit, so
+take a snapshot with the old version and start the new one from it.
+
+### Security
+
+- A stolen trading key (`ApproveAgent`) could lock its owner out for good. It shares the owner's
+  nonces, and once it had used the 256 highest a `u64` holds, the owner could not place an order
+  again, or revoke the key. Cancelling single orders and withdrawing still worked. A nonce may now
+  be at most a day ahead of the record's `timestamp`, or an hour if a trading key signed it.
+  Anything above is refused as `RejectReason::NonceTooFar` and is not used up. An account that was
+  locked before the upgrade stays locked.
 
 ### Fixed
 

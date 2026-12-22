@@ -6,9 +6,9 @@ use clob_primitives::{AssetKind, Epoch, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
 
 /// Why a `PlaceOrder` (or an agent input) was rejected. For an order, checks run in this
-/// order, after the signer check (`UnknownAgent`, `AgentExpired`), but `TooManyOpenOrders`
-/// comes before `PriceOutOfBand`. The variant names are the gateway's wire error codes
-/// verbatim: renaming one is a wire change.
+/// order, after the signer check (`UnknownAgent`, `AgentExpired`) and `NonceTooFar`, but
+/// `TooManyOpenOrders` comes before `PriceOutOfBand`. The variant names are the gateway's wire
+/// error codes verbatim: renaming one is a wire change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RejectReason {
 	/// The nonce was used before or is below the account's nonce window.
@@ -51,6 +51,9 @@ pub enum RejectReason {
 	UnknownOrder,
 	/// The market's reference price already satisfies the stop's trigger.
 	StopWouldTrigger,
+	/// The nonce is too far ahead of the record's `timestamp`: more than a day if the wallet
+	/// signed it, more than an hour if an agent did. It is not used up.
+	NonceTooFar,
 }
 
 /// Why an open order (or the unfilled rest of a new one) was cancelled. The variant names,
@@ -221,14 +224,14 @@ pub enum Output {
 		reason: CancelReason,
 	},
 	/// No open order of this account in this market matches the target (`reason: None`); a
-	/// cancel-all's nonce was used (`None`); or the agent signer has no live grant
-	/// (`Some(UnknownAgent)` or `Some(AgentExpired)`).
+	/// cancel-all's nonce was used (`None`) or is too far ahead (`Some(NonceTooFar)`); or the
+	/// agent signer has no live grant (`Some(UnknownAgent)` or `Some(AgentExpired)`).
 	CancelRejected {
 		/// The account that asked for the cancel.
 		account: AccountId,
 		/// What the cancel named.
 		target: CancelTarget,
-		/// The signer check that failed, or `None` when nothing matched or the nonce was used.
+		/// The check that failed, or `None` when nothing matched or the nonce was used.
 		reason: Option<RejectReason>,
 	},
 	/// The answer for the next batch. `paid == 0` rejects the request.

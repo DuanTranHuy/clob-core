@@ -68,18 +68,13 @@ impl Engine {
 	/// would spend its nonce and cancel. Like `cancel_rejection`: a rejected cancel-all changes
 	/// nothing, so it needs no record.
 	pub fn cancel_all_rejection(&self, now: Timestamp, cancel: &CancelAll) -> Option<Output> {
-		let reason = match self.check_signer(&cancel.account, &cancel.signer, now) {
+		let checked = self
+			.check_signer(&cancel.account, &cancel.signer, now)
+			.and_then(|()| self.check_nonce(&cancel.account, &cancel.signer, cancel.nonce, now));
+		let reason = match checked {
+			Ok(()) => return None,
+			Err(RejectReason::NonceReused) => None,
 			Err(reason) => Some(reason),
-			Ok(()) => {
-				let fresh = self
-					.nonces
-					.get(&cancel.account)
-					.is_none_or(|window| window.is_fresh(cancel.nonce));
-				if fresh {
-					return None;
-				}
-				None
-			}
 		};
 		Some(Output::CancelRejected {
 			account: cancel.account,
@@ -97,8 +92,8 @@ impl Engine {
 	/// market (`tests/cancel_all_timing.rs` measures it).
 	///
 	/// The nonce is spent in the account's window like an order's, but it is
-	/// never an order nonce, so `by_nonce` is untouched. A used or too-old nonce changes
-	/// nothing and answers `CancelRejected` carrying that nonce. An empty scope is a
+	/// never an order nonce, so `by_nonce` is untouched. A nonce that is used, too old, or too
+	/// far ahead changes nothing and answers `CancelRejected` carrying it. An empty scope is a
 	/// `CancelledAll` with `count = 0`. Allowed in every mode, like `CancelOrder`. An agent
 	/// signer without a live grant is refused first, with its reason, and spends nothing.
 	pub(super) fn cancel_all(

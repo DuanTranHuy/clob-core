@@ -103,11 +103,9 @@ impl Engine {
 		if let Err(reason) = self.check_signer(&order.account, &order.signer, now) {
 			return Ok(rejected(order, reason));
 		}
-		let window = self.nonces.entry(order.account).or_default();
-		if !window.is_fresh(order.nonce) {
-			return Ok(rejected(order, RejectReason::NonceReused));
+		if let Err(reason) = self.use_nonce(&order.account, &order.signer, order.nonce, now) {
+			return Ok(rejected(order, reason));
 		}
-		window.record(order.nonce);
 		match self.check(now, order) {
 			Ok(accepted) => self.execute(id, order, &accepted),
 			Err(reason) => Ok(rejected(order, reason)),

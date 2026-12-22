@@ -92,11 +92,10 @@ impl Engine {
 				reason,
 			))
 		};
-		let window = self.nonces.entry(approve.account).or_default();
-		if !window.is_fresh(approve.nonce) {
-			return reject(RejectReason::NonceReused);
+		if let Err(reason) = self.use_nonce(&approve.account, &Signer::Account, approve.nonce, now)
+		{
+			return reject(reason);
 		}
-		window.record(approve.nonce);
 		if approve.expiry <= now || approve.expiry > now.saturating_add(MAX_AGENT_TTL_MS) {
 			return reject(RejectReason::InvalidAgentExpiry);
 		}
@@ -142,11 +141,9 @@ impl Engine {
 		if matches!(revoke.signer, Signer::Agent(signer) if signer != revoke.agent_id) {
 			return reject(RejectReason::UnknownAgent);
 		}
-		let window = self.nonces.entry(revoke.account).or_default();
-		if !window.is_fresh(revoke.nonce) {
-			return reject(RejectReason::NonceReused);
+		if let Err(reason) = self.use_nonce(&revoke.account, &revoke.signer, revoke.nonce, now) {
+			return reject(reason);
 		}
-		window.record(revoke.nonce);
 		if let Some(grants) = self.agents.get_mut(&revoke.account) {
 			grants.remove(&revoke.agent_id);
 			if grants.is_empty() {

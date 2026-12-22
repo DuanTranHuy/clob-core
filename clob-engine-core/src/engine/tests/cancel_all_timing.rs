@@ -9,17 +9,18 @@
 //! `cargo test --release -p clob-engine-core cancel_all_timing -- --ignored --nocapture`
 
 use super::{cap_timing::loaded, stops::stop, *};
-use crate::{CancelAll, OrderId, StopKind};
+use crate::{engine::nonces::MAX_WALLET_NONCE_LEAD_MS, CancelAll, OrderId, StopKind};
 use std::{
 	collections::VecDeque,
 	time::{Duration, Instant},
 };
 
-fn cancel_all(account: AccountId) -> Input {
+/// Its nonce is the furthest ahead a wallet may use, so it is above every order's.
+fn cancel_all(account: AccountId, now: Timestamp) -> Input {
 	Input::CancelAll(CancelAll {
 		account,
 		market: None,
-		nonce: u64::MAX,
+		nonce: now + MAX_WALLET_NONCE_LEAD_MS,
 		signer: Signer::Account,
 	})
 }
@@ -27,10 +28,11 @@ fn cancel_all(account: AccountId) -> Input {
 /// Applies account 1's cancel-all as the next record and returns how long it took. Panics
 /// unless it cancelled `expected` orders and stops.
 fn timed_cancel_all(engine: &mut Engine, expected: u64) -> Duration {
+	let now = engine.last_timestamp();
 	let record = Record {
 		seq: engine.last_seq() + 1,
-		timestamp: engine.last_timestamp(),
-		input: cancel_all(acct(1)),
+		timestamp: now,
+		input: cancel_all(acct(1), now),
 	};
 	let started = Instant::now();
 	let outputs = engine.apply(&record).expect("cancel-all applies");
@@ -89,11 +91,11 @@ fn queued(per_account: u64) -> (Engine, Vec<OrderId>) {
 	// One fill at 52, between accounts 2 and 3, reaches every stop.
 	apply(
 		&mut engine,
-		Input::PlaceOrder(limit(acct(2), Side::Sell, 52, 1, u64::MAX - 1)),
+		Input::PlaceOrder(limit(acct(2), Side::Sell, 52, 1, per_account)),
 	);
 	apply(
 		&mut engine,
-		Input::PlaceOrder(limit(acct(3), Side::Buy, 52, 1, u64::MAX - 1)),
+		Input::PlaceOrder(limit(acct(3), Side::Buy, 52, 1, per_account)),
 	);
 	let ids: Vec<OrderId> = engine.triggered.iter().copied().collect();
 	assert_eq!(ids.len() as u64, 2 * per_account);

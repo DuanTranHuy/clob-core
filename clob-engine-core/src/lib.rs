@@ -25,14 +25,28 @@
 //! An [`Output::OrderRejected`] is a normal answer. An `Err` from `apply` is not: the engine's
 //! state is then unspecified, so stop using it.
 //!
+//! # Nonces
+//!
+//! Every signed input but [`Input::CancelOrder`] carries a nonce: a number that works once per
+//! account, so nobody can send the same request again. The simplest choice is the time in
+//! milliseconds, or one more than the last nonce if that is higher.
+//!
+//! - The engine remembers an account's 256 highest nonces and refuses anything below them.
+//!   Random numbers do not work.
+//! - A nonce may be up to a day ahead of the record's `timestamp`, or an hour if a trading key
+//!   signed it.
+//! - A trading key ([`Input::ApproveAgent`]) shares its owner's nonces. If it is stolen and uses
+//!   up the next hour, the owner signs the [`Input::RevokeAgent`] with a nonce two hours ahead,
+//!   where no trading key can reach.
+//!
 //! # Restarting
 //!
 //! Load a snapshot with [`decode_snapshot`], set the same [`FillCap`] again with
 //! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`.
 //!
-//! Every 0.1.x release so far reads the snapshots and records of the ones before it. Keep the
-//! records anyway: a release that changes [`SNAPSHOT_VERSION`] refuses older snapshots, and its
-//! changelog says how to move over.
+//! Every release so far reads the snapshots of the ones before it. Keep the records anyway: a
+//! release that changes [`SNAPSHOT_VERSION`] refuses older snapshots. The changelog says how to
+//! move over, and whether older records still give the same state.
 //!
 //! To read a chain again from the right place, use [`Engine::chain_cursor`]. With no cursor,
 //! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
