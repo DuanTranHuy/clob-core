@@ -1,12 +1,15 @@
 [package]
 name = "clob-engine-core"
-version = "0.1.1"
-description = "Deterministic matching core and settlement batch builder for the CLOB engine."
+version = "0.1.2"
+description = "The matching engine of a spot exchange: order book, balances, and settlement."
 license = "Apache-2.0"
 authors = { workspace = true }
 edition = { workspace = true }
 repository = { workspace = true }
-publish = false
+readme = "README.md"
+documentation = "https://docs.rs/clob-engine-core"
+keywords = ["orderbook", "matching-engine", "exchange", "trading", "clob"]
+categories = ["finance", "data-structures"]
 
 [lib]
 # Criterion owns `cargo bench`; the libtest bench harness rejects its flags.
