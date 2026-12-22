@@ -8,6 +8,8 @@ release_always = false
 release_commits = '^(feat|fix|perf|docs|\w+(\(.+\))?!)'
 # The changelog ships inside each crate.
 git_release_enable = false
+pr_name = "test: the release workflow opens a PR"
+pr_body = "A test of the release workflow. It is closed right away."
 
 # The engine's API uses the types of `clob-primitives`, so a breaking release of those is breaking
 # for the engine too. release-plz only sees that if the same commit changed the engine. If not,

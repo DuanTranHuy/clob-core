@@ -7,7 +7,7 @@ name: release-plz
 
 on:
   push:
-    branches: [main]
+    branches: [tmp/release-check]
 
 permissions: {}
 
@@ -29,6 +29,7 @@ jobs:
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
+          dry_run: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -62,3 +63,47 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: ${{ fromJSON(steps.release-plz.outputs.pr).head_branch }}
+
+  # Test only: does crates.io give this workflow a token? The action gives it back at the end.
+  token:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - run: test -n "$TOKEN" && echo "crates.io gave a token"
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+
+  # Test only: does the API check work with the pinned Rust?
+  api-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+          dry_run: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: A fix that keeps the API
+        run: |
+          git config user.name test; git config user.email test@example.com
+          printf '\n// test\n' >> clob-engine-core/src/hash.rs
+          git commit -qam "fix(engine): keep the last fill of a batch"
+          release-plz update
+          git diff -U0 -- '*.toml' '*.md'; git reset -q --hard HEAD~1
+      - name: A fix that breaks the API and does not say so
+        run: |
+          grep -rl 'fn has_account' clob-engine-core/src | xargs sed -i 's/pub fn has_account/pub fn holds_account/'
+          git commit -qam "fix(engine): rename has_account"
+          release-plz update
+          git diff -U0 -- '*.toml' '*.md'
