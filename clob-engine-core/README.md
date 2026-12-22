@@ -34,7 +34,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-clob-engine-core = "0.1"
+clob-engine-core = "0.2"
 clob-primitives = "0.1"
 ```
 

@@ -4,7 +4,7 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-22
 
 Breaking: `RejectReason` has a new variant, and nonces have an upper limit. The snapshot format is
 unchanged. 0.1.x records replay to the same state unless they hold a nonce above the new limit, so
