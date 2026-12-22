@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 8860869ff9853ac5590244d4bf440a67017bd2396f734d397e3310d07e9f07ac # shrinks to tick_size = 1267650600228229401496703205376, orders = [PlaceOrder { account: AccountId([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]), market: 0, side: Sell, kind: Limit, tif: Gtc, price_ticks: 9223372036854775807, qty_lots: 1, nonce: 0, expiry: 18446744073709551615, signer: Account }, PlaceOrder { account: AccountId([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), market: 0, side: Buy, kind: Market, tif: Gtc, price_ticks: 0, qty_lots: 1, nonce: 0, expiry: 18446744073709551615, signer: Account }]

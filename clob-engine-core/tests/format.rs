@@ -3,8 +3,9 @@
 //! say in the changelog what to do with old data.
 
 use clob_engine_core::{
-	decode_snapshot, encode_snapshot, AccountId, ApproveAgent, Engine, Input, OrderKind,
-	PlaceOrder, PlaceStop, Record, Side, Signer, StopKind, TimeInForce, SNAPSHOT_VERSION,
+	decode_snapshot, encode_snapshot, AccountId, ApproveAgent, Engine, EngineMode, Input,
+	OrderKind, PlaceOrder, PlaceStop, Record, Side, Signer, StopKind, TimeInForce,
+	SNAPSHOT_VERSION,
 };
 use clob_primitives::{AssetKind, MarketConfig};
 
@@ -26,7 +27,7 @@ fn limit(account: AccountId, side: Side, price_ticks: u64, qty_lots: u64, nonce:
 	})
 }
 
-/// Records that leave something in every part of the state.
+/// Records that leave every field of the state at something other than its default.
 fn records() -> Vec<Record> {
 	let config = MarketConfig {
 		base: AssetKind::Asset(1),
@@ -63,15 +64,19 @@ fn records() -> Vec<Record> {
 			quote_credited: 800,
 		},
 	];
-	for who in [MAKER, TAKER] {
-		for asset in [config.base, config.quote] {
-			inputs.push(Input::Deposited {
-				who,
-				asset,
-				amount: 1_000_000,
-			});
-		}
-	}
+	// A freeze and its end: epoch 1 starts with these balances.
+	inputs.push(Input::ModeChanged {
+		mode: EngineMode::Frozen,
+	});
+	inputs.push(Input::Unfrozen {
+		epoch: 1,
+		ledger: vec![
+			(MAKER, config.quote, 1_000_000),
+			(MAKER, config.base, 1_000_000),
+			(TAKER, config.quote, 1_000_000),
+			(TAKER, config.base, 1_000_000),
+		],
+	});
 	inputs.push(Input::WithdrawRequested {
 		id: 3,
 		who: TAKER,
@@ -106,6 +111,9 @@ fn records() -> Vec<Record> {
 	inputs.push(limit(MAKER, Side::Buy, 48, 5, 5));
 	// Trades at 52: one stop is queued, the other still waits.
 	inputs.push(limit(TAKER, Side::Buy, 52, 2, 1));
+	inputs.push(Input::ModeChanged {
+		mode: EngineMode::Draining,
+	});
 	(1..)
 		.zip(inputs)
 		.map(|(seq, input)| Record {
@@ -122,6 +130,8 @@ fn state_and_snapshot_bytes_are_pinned() {
 	for record in records() {
 		engine.apply(&record).expect("applies");
 	}
+	assert_eq!(engine.epoch(), 1);
+	assert_eq!(engine.mode(), EngineMode::Draining);
 	assert_eq!(engine.open_orders().count(), 2);
 	assert_eq!(engine.open_stops().count(), 2);
 	assert_eq!(engine.triggered_len(), 1);
@@ -135,7 +145,7 @@ fn state_and_snapshot_bytes_are_pinned() {
 	assert_eq!(SNAPSHOT_VERSION, 7);
 	assert_eq!(
 		hash,
-		"eda8d1b1dec077dbffd2b0dacff8896ce73df07ee5471c22ab07cd16bcc1997f"
+		"47893ddc1ceb95c1ac0eb59e2d913c2f1483eb527a93310fe376c9b7b5280427"
 	);
 	let bytes = encode_snapshot(&engine);
 	let snapshot = decode_snapshot(&bytes, engine.last_seq()).expect("decodes");
