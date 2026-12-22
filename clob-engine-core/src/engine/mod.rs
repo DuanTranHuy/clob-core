@@ -6,6 +6,7 @@ mod amend;
 mod cancel;
 mod chain;
 mod frozen;
+mod nonces;
 mod open_counts;
 mod orders;
 mod place;

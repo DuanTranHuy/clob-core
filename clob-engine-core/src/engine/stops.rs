@@ -72,11 +72,9 @@ impl Engine {
 		if let Err(reason) = self.check_signer(&stop.account, &stop.signer, now) {
 			return rejected(reason);
 		}
-		let window = self.nonces.entry(stop.account).or_default();
-		if !window.is_fresh(stop.nonce) {
-			return rejected(RejectReason::NonceReused);
+		if let Err(reason) = self.use_nonce(&stop.account, &stop.signer, stop.nonce, now) {
+			return rejected(reason);
 		}
-		window.record(stop.nonce);
 		let (asset, locked) = match self.check_stop(now, stop) {
 			Ok(lock) => lock,
 			Err(reason) => return rejected(reason),

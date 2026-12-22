@@ -49,11 +49,9 @@ impl Engine {
 		if let Err(reason) = self.check_signer(&amend.account, &amend.signer, now) {
 			return rejected(reason);
 		}
-		let window = self.nonces.entry(amend.account).or_default();
-		if !window.is_fresh(amend.nonce) {
-			return rejected(RejectReason::NonceReused);
+		if let Err(reason) = self.use_nonce(&amend.account, &amend.signer, amend.nonce, now) {
+			return rejected(reason);
 		}
-		window.record(amend.nonce);
 		let plan = match self.check_amend(now, amend) {
 			Ok(plan) => plan,
 			Err(reason) => return rejected(reason),

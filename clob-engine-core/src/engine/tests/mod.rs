@@ -11,6 +11,7 @@ mod fok;
 mod frozen;
 mod has_account;
 mod huge_tick;
+mod nonces;
 mod open_counts;
 mod place;
 mod stops;
@@ -97,6 +98,7 @@ pub(super) fn market(account: AccountId, side: Side, qty_lots: u64, nonce: u64) 
 }
 
 /// Drives an engine with consecutive seqs and a clock that advances 1 ms per record.
+#[derive(Clone)]
 pub(super) struct Harness {
 	pub engine: Engine,
 	seq: Seq,

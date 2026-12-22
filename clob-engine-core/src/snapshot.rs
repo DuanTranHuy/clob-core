@@ -19,7 +19,7 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBSNAP";
 /// Version 7 appended the engine's stop orders: the stops, their trigger index, and the
 /// triggered queue.
 ///
-/// Every published release so far (0.1.x) writes and reads version 7; versions 1 to 6 were never
+/// Every published release so far writes and reads version 7; versions 1 to 6 were never
 /// published. Bytes of any other version are refused, never skipped. A release that raises this
 /// says in the changelog whether records written by older releases still replay.
 pub const SNAPSHOT_VERSION: u32 = 7;

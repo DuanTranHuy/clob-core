@@ -81,6 +81,8 @@ Each one is explained in the [documentation](https://docs.rs/clob-engine-core/la
   signature, and only send a deposit once the money has really arrived.
 - **Turn away accounts that never deposited.** Ask `Engine::has_account` before you save a signed
   request. Every new signer takes up to 2 KiB that is never freed.
+- **Use the time in milliseconds as the nonce,** the number that stops a request from being sent
+  twice. Random numbers do not work: a nonce can be at most a day ahead, or an hour for a trading key.
 - **Save each record to disk before you apply it,** and wait for the disk to confirm (`fsync`).
   Otherwise a crash can lose trades.
 - **Stop if `apply` returns an `Err`.** A rejected order is normal and is not an `Err`.
