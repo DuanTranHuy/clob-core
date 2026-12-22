@@ -84,3 +84,5 @@ Each one is explained in the [documentation](https://docs.rs/clob-primitives).
 ## License
 
 Licensed under the [Apache License, Version 2.0](https://github.com/DuanTranHuy/clob-core/blob/main/LICENSE).
+
+Test line for the release workflow.
