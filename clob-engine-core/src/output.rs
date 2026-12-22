@@ -6,8 +6,9 @@ use clob_primitives::{AssetKind, Epoch, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
 
 /// Why a `PlaceOrder` (or an agent input) was rejected. For an order, checks run in this
-/// order, after the signer check (`UnknownAgent`, `AgentExpired`). The variant names are the
-/// gateway's wire error codes verbatim: renaming one is a wire change.
+/// order, after the signer check (`UnknownAgent`, `AgentExpired`), but `TooManyOpenOrders`
+/// comes before `PriceOutOfBand`. The variant names are the gateway's wire error codes
+/// verbatim: renaming one is a wire change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RejectReason {
 	/// The nonce was used before or is below the account's nonce window.

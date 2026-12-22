@@ -7,14 +7,16 @@
 //! `timestamp`, so the core reads no clock, does no I/O, and uses no randomness. State lives
 //! in ordered maps, amounts are checked integers, and there are no floats. Applying the same
 //! records to the same state gives the same outputs and the same [`Engine::state_hash`], on
-//! any machine, as long as the [`FillCap`] is the same too. An `Err` from `apply` is fatal: stop applying records. Replay reproduces it.
+//! any machine, as long as the [`FillCap`] is the same too. An `Err` from `apply` is fatal: stop
+//! applying records. Replay reproduces it.
 //!
 //! # Running it in a service
 //!
 //! The engine does the matching. Storage, the network, and signatures are the caller's job:
 //!
 //! 1. Check every input; the engine trusts what it is given. Verify users' signatures, and send
-//!    a deposit only once the money has really arrived.
+//!    a deposit only once the money has really arrived. Refuse signed inputs from accounts that
+//!    [`Engine::has_account`] does not know.
 //! 2. Put all inputs in one order. `seq` goes up by one and `timestamp` never goes back.
 //! 3. Save the record and sync it to disk, then call [`Engine::apply`], then answer the user.
 //! 4. While [`Engine::has_triggered`] is true and [`Engine::mode`] is `Active`, add
@@ -26,8 +28,11 @@
 //! # Restarting
 //!
 //! Load a snapshot with [`decode_snapshot`], set the same [`FillCap`] again with
-//! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`. Keep the
-//! records: a snapshot from another [`SNAPSHOT_VERSION`] is refused.
+//! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`.
+//!
+//! Every 0.1.x release so far reads the snapshots and records of the ones before it. Keep the
+//! records anyway: a release that changes [`SNAPSHOT_VERSION`] refuses older snapshots, and its
+//! changelog says how to move over.
 //!
 //! To read a chain again from the right place, use [`Engine::chain_cursor`]. With no cursor,
 //! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
@@ -52,6 +57,10 @@
 //! Prices are whole ticks and quantities are whole lots. `q` lots at `p` ticks move
 //! `q * lot_size` of the base asset and `p * q * tick_size` of the quote asset. Each side pays
 //! its fee from the asset it receives, rounded up for every fill.
+//!
+//! Batches carry signed `i128` changes. If you settle in batches, list only assets whose whole
+//! supply is at most `i128::MAX` (about 1.7e38) of their smallest units. Above that a trade can
+//! apply here and then never settle.
 //!
 //! # Example
 //!
@@ -119,6 +128,7 @@
 //! assert_eq!(engine.last_seq(), 7);
 //! ```
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod balances;

@@ -17,8 +17,11 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBSNAP";
 /// engine's agent grants, and version 5 added each grant's key. Version 6 follows amend: each
 /// resting order and book key gained its queue priority, and each order its time in force.
 /// Version 7 appended the engine's stop orders: the stops, their trigger index, and the
-/// triggered queue. Bytes of any other version are refused, never skipped, because the
-/// journal before them no longer decodes either.
+/// triggered queue.
+///
+/// Every published release so far (0.1.x) writes and reads version 7; versions 1 to 6 were never
+/// published. Bytes of any other version are refused, never skipped. A release that raises this
+/// says in the changelog whether records written by older releases still replay.
 pub const SNAPSHOT_VERSION: u32 = 7;
 /// Magic, version, and body checksum.
 pub(crate) const SNAPSHOT_HEADER_LEN: usize = 16;
