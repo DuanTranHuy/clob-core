@@ -11,6 +11,11 @@ All notable changes to `clob-primitives` are listed here. The format follows
 - `rust-version` 1.88.
 - `#![forbid(unsafe_code)]`: the crate never had any, and now the compiler checks it.
 
+### Changed
+
+- The README has the same layout as the one of `clob-engine-core`, with an example that settles a
+  batch.
+
 ## [0.1.2] - 2026-12-22
 
 ### Changed
