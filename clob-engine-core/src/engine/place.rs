@@ -356,8 +356,11 @@ impl Engine {
 				Funding::Locked { .. } => None,
 			};
 			if let Some(spendable) = spendable {
-				let per_lot = quote_units(config, price, 1).ok_or(CoreError::Overflow)?;
-				let affordable = spendable.checked_div(per_lot).ok_or(CoreError::Overflow)?;
+				// A maker sells at any price, since it locks only base. If one lot there costs
+				// more than `u128` holds, nobody can pay for it.
+				let affordable = quote_units(config, price, 1)
+					.and_then(|per_lot| spendable.checked_div(per_lot))
+					.unwrap_or(0);
 				lots = lots.min(u64::try_from(affordable).unwrap_or(u64::MAX));
 				if lots == 0 {
 					break;
