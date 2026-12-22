@@ -1,6 +1,6 @@
 [package]
 name = "clob-primitives"
-version = "0.1.3"
+version = "0.1.4"
 description = "Shared market, asset, and settlement batch types for clob-engine-core. Works in no_std."
 license = "Apache-2.0"
 authors = { workspace = true }
