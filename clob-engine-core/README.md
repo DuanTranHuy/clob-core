@@ -30,12 +30,10 @@ the storage, the network, and the signature checks.
 
 ## Usage
 
-Add this to your `Cargo.toml`:
+Add both crates to your project:
 
-```toml
-[dependencies]
-clob-engine-core = "0.2"
-clob-primitives = "0.1"
+```sh
+cargo add clob-engine-core clob-primitives
 ```
 
 Then send the engine numbered records:
