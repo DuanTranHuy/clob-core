@@ -14,7 +14,8 @@
 //! The engine does the matching. Storage, the network, and signatures are the caller's job:
 //!
 //! 1. Check every input; the engine trusts what it is given. Verify users' signatures, and send
-//!    a deposit only once the money has really arrived.
+//!    a deposit only once the money has really arrived. Refuse signed inputs from accounts that
+//!    [`Engine::has_account`] does not know.
 //! 2. Put all inputs in one order. `seq` goes up by one and `timestamp` never goes back.
 //! 3. Save the record and sync it to disk, then call [`Engine::apply`], then answer the user.
 //! 4. While [`Engine::has_triggered`] is true and [`Engine::mode`] is `Active`, add
@@ -26,8 +27,11 @@
 //! # Restarting
 //!
 //! Load a snapshot with [`decode_snapshot`], set the same [`FillCap`] again with
-//! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`. Keep the
-//! records: a snapshot from another [`SNAPSHOT_VERSION`] is refused.
+//! [`Engine::with_fill_cap`], and apply every saved record after the snapshot's `seq`.
+//!
+//! Every 0.1.x release so far reads the snapshots and records of the ones before it. Keep the
+//! records anyway: a release that changes [`SNAPSHOT_VERSION`] refuses older snapshots, and its
+//! changelog says how to move over.
 //!
 //! To read a chain again from the right place, use [`Engine::chain_cursor`]. With no cursor,
 //! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
