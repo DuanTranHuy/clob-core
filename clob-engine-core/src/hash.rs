@@ -115,3 +115,5 @@ mod tests {
 		assert_eq!(root_of(&items), merkle_root(&leaves));
 	}
 }
+
+// Test line for the release workflow.
