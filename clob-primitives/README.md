@@ -27,11 +27,10 @@ runtime. It has no blockchain code of its own. If you only want the matching eng
 
 ## Usage
 
-Add this to your `Cargo.toml`:
+Add it to your project:
 
-```toml
-[dependencies]
-clob-primitives = "0.1"
+```sh
+cargo add clob-primitives
 ```
 
 Then check each batch before you change any balance. An account can be any type; here it is a
