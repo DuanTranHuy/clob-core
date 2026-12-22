@@ -12,7 +12,9 @@ rust-version = "1.88"
 repository = "https://github.com/DuanTranHuy/clob-core"
 
 [workspace.dependencies]
-clob-primitives = { path = "clob-primitives", version = "0.1.1", default-features = false }
+# Not the exact version, so that a release of the primitives alone does not release the engine too.
+# Raise it when the engine needs something newer.
+clob-primitives = { path = "clob-primitives", version = "0.1", default-features = false }
 crc32fast = "1.5"
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.5"
