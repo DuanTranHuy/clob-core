@@ -1,7 +1,7 @@
 [package]
 name = "clob-primitives"
-version = "0.1.1"
-description = "Market, asset, and settlement batch types shared by clob-engine-core and a blockchain."
+version = "0.1.2"
+description = "Shared market, asset, and settlement batch types for clob-engine-core. Works in no_std."
 license = "Apache-2.0"
 authors = { workspace = true }
 edition = { workspace = true }

@@ -10,7 +10,7 @@ It keeps the order book and the balances, and tells you what traded.
 | Crate | What it is |
 | --- | --- |
 | [`clob-engine-core`](clob-engine-core) | The engine. **Start here** for features and usage. |
-| [`clob-primitives`](clob-primitives) | Types and checks shared with a blockchain. |
+| [`clob-primitives`](clob-primitives) | Shared market, asset, and settlement batch types. |
 
 ## Try it
 
