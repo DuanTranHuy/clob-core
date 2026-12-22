@@ -1,0 +1,64 @@
+# Each push to `main` updates a release PR with the next versions and changelogs.
+# Merging that PR publishes the crates to crates.io and tags them.
+#
+# crates.io trusts this workflow by its file name (Trusted Publishing), so there is no token to
+# keep. Renaming the file stops publishing until the new name is set on both crates.
+name: release-plz
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository == 'DuanTranHuy/clob-core'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tags
+      pull-requests: read # see whether the last commit came from a release PR
+      id-token: write # get a short-lived crates.io token
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release-pr:
+    if: github.repository == 'DuanTranHuy/clob-core'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the PR's branch
+      pull-requests: write
+      actions: write # start ci on the PR
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - id: release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # GitHub does not start `pull_request` workflows for a PR that a workflow opened.
+      - name: Start ci on the release PR
+        if: steps.release-plz.outputs.prs_created == 'true'
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ fromJSON(steps.release-plz.outputs.pr).head_branch }}

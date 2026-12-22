@@ -1,0 +1,40 @@
+# How release-plz prepares and publishes releases. .github/workflows/release-plz.yml runs it.
+
+[workspace]
+# Publish only when a release PR is merged, not on every push to `main`.
+release_always = false
+# Test, CI, and chore commits wait for the next release instead of starting one.
+# A breaking change (`!`) starts one whatever its type.
+release_commits = '^(feat|fix|perf|docs|\w+(\(.+\))?!)'
+# The changelog ships inside each crate.
+git_release_enable = false
+
+# The engine's API uses the types of `clob-primitives`, so a breaking release of those is breaking
+# for the engine too. release-plz only sees that if the same commit changed the engine. If not,
+# raise the engine's version by hand in the release PR.
+[[package]]
+name = "clob-engine-core"
+# Keep the engine's tags as they are. `clob-primitives` uses the default, with its name in front.
+git_tag_name = "v{{ version }}"
+
+[changelog]
+body = """
+
+## [{{ version }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group }}
+
+{% for commit in commits -%}
+- {% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | upper_first }}.
+{% endfor -%}
+{% endfor %}"""
+commit_parsers = [
+  { message = "^feat", group = "Added" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^(perf|docs)", group = "Changed" },
+  # Written by release-plz when a crate needs a new version of the other one.
+  { message = "updated the following local packages", group = "Changed" },
+  { message = ".*", group = "Changed", skip = true },
+]
+# Breaking changes are listed even if their type is skipped above.
+protect_breaking_commits = true

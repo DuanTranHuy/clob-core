@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # release-plz.yml starts ci on the release PR.
+  workflow_dispatch:
   # New advisories appear without a commit.
   schedule:
     - cron: "0 3 * * 1"
