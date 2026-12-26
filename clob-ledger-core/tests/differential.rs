@@ -56,7 +56,10 @@ fn new_fused(case: &Case) -> Fused {
 
 /// `fused` read back from a snapshot.
 fn restored(case: &Case, fused: &Fused) -> Result<Fused, TestCaseError> {
-	let (bytes, seq) = (encode_fused_snapshot(fused), fused.ledger().last_seq());
+	let (bytes, seq) = (
+		encode_fused_snapshot(fused).expect("whole"),
+		fused.ledger().last_seq(),
+	);
 	let (cap, interval) = settings(case);
 	decode_fused_snapshot(&bytes, seq, cap, interval, WITHDRAW_BLOCKS).map_err(TestCaseError::fail)
 }

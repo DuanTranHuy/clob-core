@@ -446,7 +446,7 @@ proptest! {
 		for (at, (record, outputs)) in run.history.iter().enumerate() {
 			let again = replayed.apply(record).expect("record replays");
 			prop_assert_eq!(&again, outputs, "{:?}", record);
-			let bytes = encode_fused_snapshot(&replayed);
+			let bytes = encode_fused_snapshot(&replayed).expect("whole");
 			snapshots.push((replayed.has_triggered(), at + 1, record.seq, bytes));
 		}
 		prop_assert_eq!(&replayed, run.fused());

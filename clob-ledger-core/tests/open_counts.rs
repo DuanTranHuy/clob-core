@@ -182,7 +182,10 @@ fn check_counts(fused: &Fused) -> Result<(), TestCaseError> {
 			prop_assert_eq!(legs, open, "{:?} in market {}", account, market);
 		}
 	}
-	let (bytes, seq) = (encode_fused_snapshot(fused), fused.ledger().last_seq());
+	let (bytes, seq) = (
+		encode_fused_snapshot(fused).expect("whole"),
+		fused.ledger().last_seq(),
+	);
 	let (cap, interval) = (FillCap::default(), FeeInterval::default());
 	let decoded = decode_fused_snapshot(&bytes, seq, cap, interval, 20);
 	prop_assert_eq!(decoded.as_ref(), Ok(fused));

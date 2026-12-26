@@ -24,18 +24,22 @@ pub const MATCHER_GROUP: GroupId = 1;
 /// A record [`Fused::apply`] cannot apply. Every variant is fatal: the caller stops applying
 /// records and alerts, and replaying the journal reproduces the same error at the same `seq`.
 ///
-/// After `ReturnsInJournal`, or a `Ledger` error for the record itself, the state is as it was.
-/// Any other error comes after the ledger applied the record. It means a corrupt journal, a bug,
-/// or an asset whose supply does not fit `u128` (see [`Matcher`]); the two halves may then
-/// disagree, so do not use the value again.
+/// `Ledger` and `ReturnsInJournal` refuse the record itself and leave the state as it was.
+/// `Matcher`, `Returns`, and `Routing` come after the ledger applied the record. They mean a
+/// corrupt journal, a bug, or an asset whose supply does not fit `u128` (see [`Matcher`]). The two
+/// halves then disagree, so from there on the value answers every record with `Poisoned` and
+/// cannot be stored as a snapshot. Go back to the last good snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FusedError {
-	/// The ledger refused the record, or what the matcher returned for it.
+	/// The ledger refused the record.
 	#[error(transparent)]
 	Ledger(#[from] LedgerError),
 	/// The matcher refused what the ledger sent.
 	#[error(transparent)]
 	Matcher(#[from] MatcherError),
+	/// The ledger refused what the matcher returned for the record.
+	#[error("the ledger refused what the matcher returned: {0}")]
+	Returns(#[source] LedgerError),
 	/// The ledger sent more than one message for the record at this seq, or one to a group
 	/// that does not exist here.
 	#[error("record {0} does not send at most one message to the only matcher")]
@@ -44,6 +48,9 @@ pub enum FusedError {
 	/// caused them and are never journalled.
 	#[error("record {0} holds returns, which a fused journal never does")]
 	ReturnsInJournal(Seq),
+	/// The record at this seq failed after the ledger applied it, so the two halves disagree.
+	#[error("record {0} failed halfway, and nothing can be applied or stored after it")]
+	Poisoned(Seq),
 }
 
 /// One [`Ledger`] and one [`Matcher`] that apply every record together.
@@ -51,6 +58,9 @@ pub enum FusedError {
 pub struct Fused {
 	ledger: Ledger,
 	matcher: Matcher,
+	/// The record that left the halves apart, if one did. Never stored: such a value has no
+	/// snapshot.
+	poisoned: Option<Seq>,
 }
 
 impl Fused {
@@ -62,6 +72,7 @@ impl Fused {
 			matcher: Matcher::default()
 				.with_fill_cap(fill_cap)
 				.with_fee_interval(fee_interval),
+			poisoned: None,
 		}
 	}
 
@@ -77,24 +88,37 @@ impl Fused {
 	/// Joins two halves read from a snapshot, already configured, if they belong together.
 	pub(crate) fn join(ledger: Ledger, matcher: Matcher) -> Result<Fused, &'static str> {
 		ledger.check_joined(LEDGER_GROUP, &matcher, MATCHER_GROUP)?;
-		Ok(Fused { ledger, matcher })
+		Ok(Fused {
+			ledger,
+			matcher,
+			poisoned: None,
+		})
 	}
 
 	/// Applies one record: the ledger, then the matcher, then the matcher's returns. The
 	/// outputs come in that order too. `record.seq` must be one more than the last one (so the
 	/// first record is 1) and timestamps must not go backwards.
 	///
-	/// A record the ledger refuses changes nothing. After an error that comes later the value
-	/// must not be used again; see [`FusedError`].
+	/// A record the ledger refuses changes nothing. After an error that comes later every record
+	/// is refused; see [`FusedError`].
 	pub fn apply(&mut self, record: &Record) -> Result<Vec<Output>, FusedError> {
-		let seq = record.seq;
+		self.check_whole()?;
 		if matches!(record.input, Input::Returns(_)) {
-			return Err(FusedError::ReturnsInJournal(seq));
+			return Err(FusedError::ReturnsInJournal(record.seq));
 		}
+		let step = self.ledger.apply(record)?;
+		// The ledger is one record ahead now, until the matcher and its returns catch up.
+		self.finish(record, step)
+			.inspect_err(|_| self.poisoned = Some(record.seq))
+	}
+
+	/// The rest of `apply`, after the ledger took `record` and answered with `step`.
+	fn finish(&mut self, record: &Record, step: Step) -> Result<Vec<Output>, FusedError> {
+		let seq = record.seq;
 		let Step {
 			mut outputs,
 			messages,
-		} = self.ledger.apply(record)?;
+		} = step;
 		let applied = self.matcher.apply(&MatcherRecord {
 			seq,
 			timestamp: record.timestamp,
@@ -110,8 +134,10 @@ impl Fused {
 			},
 		})?;
 		outputs.extend(applied.outputs);
-		if let Some(returns) = Returns::from_run(MATCHER_GROUP, seq, seq, applied.returns)? {
-			let step = self.ledger.receive(&returns)?;
+		let returns = Returns::from_run(MATCHER_GROUP, seq, seq, applied.returns)
+			.map_err(FusedError::Returns)?;
+		if let Some(returns) = returns {
+			let step = self.ledger.receive(&returns).map_err(FusedError::Returns)?;
 			// A withdrawal asks one group at a time, and here there is no second one.
 			if !step.messages.is_empty() {
 				return Err(FusedError::Routing(seq));
@@ -119,6 +145,12 @@ impl Fused {
 			outputs.extend(step.outputs);
 		}
 		Ok(outputs)
+	}
+
+	/// The error of every later use, if an earlier record left the halves apart.
+	pub(crate) fn check_whole(&self) -> Result<(), FusedError> {
+		self.poisoned
+			.map_or(Ok(()), |seq| Err(FusedError::Poisoned(seq)))
 	}
 
 	/// The ledger.

@@ -361,7 +361,10 @@ fn restored_ledger(ledger: &Ledger) -> Ledger {
 }
 
 fn restored_fused(fused: &Fused) -> Fused {
-	let (bytes, seq) = (encode_fused_snapshot(fused), fused.ledger().last_seq());
+	let (bytes, seq) = (
+		encode_fused_snapshot(fused).expect("whole"),
+		fused.ledger().last_seq(),
+	);
 	decode_fused_snapshot(&bytes, seq, fill_cap(), fee_interval(), WITHDRAW_BLOCKS)
 		.expect("decodes")
 }
@@ -407,7 +410,7 @@ fn stored_bytes_are_pinned() {
 			ledger_records.encode(),
 			snapshot,
 			batches.encode(),
-			encode_fused_snapshot(&fused),
+			encode_fused_snapshot(&fused).expect("whole"),
 		]
 		.map(|bytes: Vec<u8>| hash(&bytes)),
 		[
@@ -498,7 +501,7 @@ fn fused_snapshot_then_replay_equals_straight_replay() {
 	}
 
 	// Nothing waits in a fused exchange, so its answers do not show `withdraw_blocks`.
-	let bytes = encode_fused_snapshot(&straight);
+	let bytes = encode_fused_snapshot(&straight).expect("whole");
 	let decode = |cap, interval, blocks| {
 		decode_fused_snapshot(&bytes, straight.ledger().last_seq(), cap, interval, blocks)
 			.expect("decodes")

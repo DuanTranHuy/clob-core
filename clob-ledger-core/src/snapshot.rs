@@ -5,7 +5,7 @@
 //! `b"CLOBFUSE" | version: u32 LE | length of the ledger's: u64 LE | ledger's | matcher's`,
 //! where the two are the snapshots of the halves, each with its own checksum.
 
-use crate::{Fused, Ledger, LedgerConfig};
+use crate::{Fused, FusedError, Ledger, LedgerConfig};
 use clob_engine_core::{
 	decode_matcher_snapshot, encode_matcher_snapshot, frame, FeeInterval, FillCap,
 };
@@ -49,21 +49,22 @@ pub fn decode_ledger_snapshot(
 }
 
 /// Encodes a snapshot of `fused` after its last record. The arguments of [`Fused::new`] are
-/// configuration and not in it. Do not call it after [`Fused::apply`] failed: the halves may
-/// disagree.
-pub fn encode_fused_snapshot(fused: &Fused) -> Vec<u8> {
+/// configuration and not in it. Fails with [`FusedError::Poisoned`] if a record left the halves
+/// apart.
+pub fn encode_fused_snapshot(fused: &Fused) -> Result<Vec<u8>, FusedError> {
+	fused.check_whole()?;
 	let ledger = encode_ledger_snapshot(fused.ledger());
 	let matcher = encode_matcher_snapshot(fused.matcher());
 	// A `usize` has at most 64 bits.
 	let ledger_len = (ledger.len() as u64).to_le_bytes();
-	[
+	Ok([
 		&FUSED_SNAPSHOT_MAGIC[..],
 		&FUSED_SNAPSHOT_VERSION.to_le_bytes(),
 		&ledger_len,
 		&ledger,
 		&matcher,
 	]
-	.concat()
+	.concat())
 }
 
 /// Decodes and checks a snapshot that must hold the state after record `seq`: both halves, and

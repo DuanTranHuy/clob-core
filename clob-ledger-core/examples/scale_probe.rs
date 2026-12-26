@@ -182,7 +182,7 @@ fn run(scenario: &Scenario) {
 	let resting = exchange.matcher().open_orders().count() as u64;
 
 	let t = Instant::now();
-	let snapshot = encode_fused_snapshot(&exchange);
+	let snapshot = encode_fused_snapshot(&exchange).expect("no record failed");
 	let snapshot_ms = t.elapsed().as_millis();
 	let t = Instant::now();
 	let copy = black_box(exchange.clone());

@@ -187,7 +187,10 @@ pub enum MatcherError {
 /// once per [`FeeInterval`].
 ///
 /// List only assets whose whole supply fits `u128` in their smallest units. The matcher adds
-/// up all it holds of an asset and refuses funds that would overflow that sum.
+/// up all it holds of an asset and refuses funds that would overflow that sum, so nothing
+/// overflows in the middle of a match. The sum leaves out the free balances, which only the
+/// ledger knows: with a larger supply, what the matcher returns may not fit the balance it goes
+/// to, and that shows only when the ledger takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
 pub struct Matcher {
 	last_seq: Seq,

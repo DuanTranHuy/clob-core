@@ -13,7 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// `fused` after a snapshot, with the configuration every harness has.
 pub(super) fn restored(fused: &Fused) -> Fused {
-	decode(&encode_fused_snapshot(fused), fused.ledger().last_seq()).expect("decodes")
+	decode(
+		&encode_fused_snapshot(fused).expect("whole"),
+		fused.ledger().last_seq(),
+	)
+	.expect("decodes")
 }
 
 fn decode(bytes: &[u8], seq: Seq) -> Result<Fused, &'static str> {
@@ -125,7 +129,7 @@ fn halves_that_disagree_are_refused() {
 			input: matcher_input,
 		};
 		fused.matcher.apply(&record).expect("applies");
-		let decoded = decode(&encode_fused_snapshot(&fused), seq);
+		let decoded = decode(&encode_fused_snapshot(&fused).expect("whole"), seq);
 		match expected {
 			None => assert_eq!(decoded, Ok(fused), "{what}"),
 			Some(part) => {
@@ -145,14 +149,14 @@ fn halves_that_disagree_are_refused() {
 		released: vec![],
 	};
 	ahead.ledger.receive(&returns).expect("applies");
-	let error = decode(&encode_fused_snapshot(&ahead), seq - 1).expect_err("ahead");
+	let error = decode(&encode_fused_snapshot(&ahead).expect("whole"), seq - 1).expect_err("ahead");
 	assert!(error.contains("messages"), "{error}");
 
 	// One half a record behind: its own snapshot is good, but not at this seq.
 	let mut behind = h.fused.clone();
 	behind.ledger.apply(&h.record(treasury())).expect("applies");
 	assert_eq!(
-		decode(&encode_fused_snapshot(&behind), seq),
+		decode(&encode_fused_snapshot(&behind).expect("whole"), seq),
 		Err("taken at another seq")
 	);
 }
@@ -200,7 +204,7 @@ fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
 		signer: Signer::Account,
 	}));
 	let seq = h.fused.ledger().last_seq();
-	let good = encode_fused_snapshot(&h.fused);
+	let good = encode_fused_snapshot(&h.fused).expect("whole");
 	let matcher = encode_matcher_snapshot(h.fused.matcher());
 	let other_half = &good[..good.len() - matcher.len()];
 	let with = |fields: &MatcherFields| {
@@ -230,7 +234,7 @@ fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
 fn a_damaged_fused_snapshot_is_refused() {
 	let h = with_an_order();
 	let seq = h.fused.ledger().last_seq();
-	let good = encode_fused_snapshot(&h.fused);
+	let good = encode_fused_snapshot(&h.fused).expect("whole");
 	for at in 0..good.len() {
 		assert!(decode(&good[..at], seq).is_err(), "cut at {at}");
 		for change in [1, 0x80, 0xff] {

@@ -4,6 +4,7 @@ mod cancel;
 mod frozen;
 mod huge_tick;
 mod place;
+mod poison;
 mod snapshot;
 mod stops;
 mod withdraw;
