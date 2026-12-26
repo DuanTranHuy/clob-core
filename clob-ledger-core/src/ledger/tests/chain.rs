@@ -1,9 +1,6 @@
 use super::*;
 use crate::{ChainCursor, LedgerConfig, Returns, Routes};
-use clob_engine_core::{
-	Amend, BalanceError, CancelAll, CancelOrder, CancelTarget, EngineMode, OrderKind, PlaceOrder,
-	PlaceStop, Side, Signer, StopKind, TimeInForce,
-};
+use clob_engine_core::{Amend, BalanceError, EngineMode, PlaceStop, StopKind};
 
 fn treasury_set(seq: Seq, timestamp: Timestamp) -> Record {
 	Record {
@@ -374,30 +371,6 @@ fn an_unhandled_input_is_unsupported() {
 	let who = acct(1);
 	let signer = Signer::Account;
 	let inputs = [
-		Input::PlaceOrder(PlaceOrder {
-			account: who,
-			market: 0,
-			side: Side::Buy,
-			kind: OrderKind::Limit,
-			tif: TimeInForce::Gtc,
-			price_ticks: 50,
-			qty_lots: 1,
-			nonce: 1,
-			expiry: u64::MAX,
-			signer,
-		}),
-		Input::CancelOrder(CancelOrder {
-			account: who,
-			market: 0,
-			target: CancelTarget::Nonce(1),
-			signer,
-		}),
-		Input::CancelAll(CancelAll {
-			account: who,
-			market: None,
-			nonce: 1,
-			signer,
-		}),
 		Input::Amend(Amend {
 			account: who,
 			market: 0,
@@ -444,7 +417,7 @@ fn an_unhandled_input_is_unsupported() {
 			last: 1,
 			credits: vec![],
 			closed: vec![],
-			released: vec![],
+			released: vec![1],
 		}),
 	];
 	let mut h = Harness::listed();

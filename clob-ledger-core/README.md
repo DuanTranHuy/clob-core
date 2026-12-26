@@ -4,8 +4,9 @@ The account ledger of a spot exchange. It keeps each account's free balances and
 events of the chain that holds the money. Matching is the job of
 [`clob-engine-core`](../clob-engine-core).
 
-**Not released yet.** The name and the API may still change. For now it applies chain inputs, agent
-approvals, and agent revocations only; every other input is an error.
+**Not released yet.** The name and the API may still change. For now it applies chain inputs
+without withdrawals, agent approvals and revocations, orders, cancels, and what a matcher returns;
+every other input is an error.
 
 ## Usage
 

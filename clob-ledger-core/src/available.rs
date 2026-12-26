@@ -50,10 +50,32 @@ impl Available {
 		amount: u128,
 	) -> Result<(), BalanceError> {
 		let after = self.after_credit(account, asset, amount)?;
-		if after > 0 {
-			self.entries.insert((*account, asset), after);
-		}
+		self.set(account, asset, after);
 		Ok(())
+	}
+
+	/// Takes `amount` off. On an error nothing changes.
+	pub(crate) fn debit(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		let after = self
+			.get(account, asset)
+			.checked_sub(amount)
+			.ok_or(BalanceError::InsufficientAvailable)?;
+		self.set(account, asset, after);
+		Ok(())
+	}
+
+	/// Replaces the balance.
+	pub(crate) fn set(&mut self, account: &AccountId, asset: AssetKind, balance: u128) {
+		if balance == 0 {
+			self.entries.remove(&(*account, asset));
+		} else {
+			self.entries.insert((*account, asset), balance);
+		}
 	}
 }
 
@@ -87,6 +109,22 @@ mod tests {
 		b.credit(&ALICE, AssetKind::Native, 3).unwrap();
 		assert_eq!(a, b);
 		assert_eq!(a.encode(), b.encode());
+	}
+
+	#[test]
+	fn a_debit_takes_no_more_than_there_is() {
+		let mut available = Available::default();
+		available.credit(&ALICE, AssetKind::Native, 5).unwrap();
+		let before = available.clone();
+		assert_eq!(
+			available.debit(&ALICE, AssetKind::Native, 6),
+			Err(BalanceError::InsufficientAvailable)
+		);
+		assert_eq!(available, before);
+		available.debit(&ALICE, AssetKind::Native, 2).unwrap();
+		assert_eq!(available.get(&ALICE, AssetKind::Native), 3);
+		available.debit(&ALICE, AssetKind::Native, 3).unwrap();
+		assert_eq!(available, Available::default(), "no zero is stored");
 	}
 
 	#[test]

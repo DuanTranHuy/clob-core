@@ -2,11 +2,13 @@ mod agents;
 mod chain;
 mod has_account;
 mod nonces;
+mod orders;
+mod returns;
 
 use super::{Ledger, LedgerError, Step};
 use crate::{Input, Record};
-use clob_engine_core::{AccountId, Timestamp};
-use clob_primitives::{AssetKind, MarketConfig, Seq};
+use clob_engine_core::{AccountId, OrderKind, PlaceOrder, Side, Signer, TimeInForce, Timestamp};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 
 const BASE: AssetKind = AssetKind::Asset(1);
 const QUOTE: AssetKind = AssetKind::Native;
@@ -45,7 +47,30 @@ fn market_created(base_credited: u128, quote_credited: u128) -> Input {
 	}
 }
 
+/// A GTC limit order in market 0, signed by the wallet and never expiring.
+fn limit(
+	account: AccountId,
+	side: Side,
+	price_ticks: u64,
+	qty_lots: u64,
+	nonce: u64,
+) -> PlaceOrder {
+	PlaceOrder {
+		account,
+		market: 0,
+		side,
+		kind: OrderKind::Limit,
+		tif: TimeInForce::Gtc,
+		price_ticks,
+		qty_lots,
+		nonce,
+		expiry: u64::MAX,
+		signer: Signer::Account,
+	}
+}
+
 /// Drives a ledger with consecutive seqs and a clock that advances 1 ms per record.
+#[derive(Clone)]
 struct Harness {
 	ledger: Ledger,
 	seq: Seq,
@@ -88,6 +113,32 @@ impl Harness {
 
 	fn apply(&mut self, input: Input) -> Step {
 		self.try_apply(input).expect("record applies")
+	}
+
+	fn place(&mut self, order: PlaceOrder) -> Step {
+		self.apply(Input::PlaceOrder(order))
+	}
+
+	/// Lists market `id` with the assets and rules of market 0.
+	fn list(&mut self, id: MarketId) {
+		self.apply(Input::MarketCreated {
+			id,
+			config: config(),
+			initial_price_ticks: 50,
+			base_amount: 1,
+			quote_amount: 1,
+			base_credited: 0,
+			quote_credited: 0,
+		});
+	}
+
+	/// The ledger `self` would be after one more record that changed nothing else.
+	fn ledger_after_a_record(&self) -> Ledger {
+		Ledger {
+			last_seq: self.seq + 1,
+			last_timestamp: self.now,
+			..self.ledger.clone()
+		}
 	}
 
 	fn deposit(&mut self, who: AccountId, asset: AssetKind, amount: u128) {

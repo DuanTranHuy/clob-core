@@ -4,6 +4,8 @@
 mod agents;
 mod chain;
 mod nonces;
+mod orders;
+mod returns;
 #[cfg(test)]
 mod tests;
 
@@ -158,6 +160,26 @@ pub enum LedgerError {
 		/// The first seq of the refused run.
 		first: Seq,
 	},
+	/// `Returns` whose run ends before it starts.
+	#[error("returns run from {first} to {last}")]
+	InvalidRun {
+		/// The run's first seq.
+		first: Seq,
+		/// The run's last seq.
+		last: Seq,
+	},
+	/// `Returns` closes more legs than the account has open in the market.
+	#[error("{closed} legs of {account:?} in market {market} closed, but {open} are open")]
+	TooManyClosed {
+		/// The account.
+		account: AccountId,
+		/// The market.
+		market: MarketId,
+		/// The legs open before this entry.
+		open: u32,
+		/// The legs the entry closes.
+		closed: u32,
+	},
 	/// The record at this seq carries an input the ledger does not handle yet.
 	#[error("the input of record {0} is not supported yet")]
 	Unsupported(Seq),
@@ -177,6 +199,11 @@ pub struct Ledger {
 	available: Available,
 	nonces: BTreeMap<AccountId, NonceWindow>,
 	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
+	/// Orders sent to a matcher that it has not reported finished, per `(account, market)`.
+	/// Zero counts are not stored.
+	open_legs: BTreeMap<(AccountId, MarketId), u32>,
+	/// The last matcher record whose returns are applied, per group.
+	applied: BTreeMap<GroupId, Seq>,
 	chain: Option<ChainCursor>,
 	/// Configuration, not state: left out of the encoding (and of `state_hash`). Whoever
 	/// replays the records sets it with `with_config`.
@@ -245,15 +272,18 @@ impl Ledger {
 			Input::RevokeAgent(revoke) => {
 				step.outputs = self.revoke_agent(record.timestamp, revoke);
 			}
+			Input::PlaceOrder(order) => step = self.place_order(record.timestamp, order)?,
+			Input::CancelOrder(cancel) => step = self.cancel_order(record.timestamp, cancel),
+			Input::CancelAll(cancel) => step = self.cancel_all(record.timestamp, cancel),
+			Input::Returns(returns) if returns.released.is_empty() => {
+				step = self.receive(returns)?;
+			}
 			// These only move the chain cursor; the last two are journalled for the
 			// projection.
 			Input::ChainBlock { .. }
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::PlaceOrder(_)
-			| Input::CancelOrder(_)
-			| Input::CancelAll(_)
-			| Input::Amend(_)
+			Input::Amend(_)
 			| Input::PlaceStop(_)
 			| Input::RunTriggeredStop
 			| Input::WithdrawRequested { .. }

@@ -1,4 +1,4 @@
-//! Using up a nonce: a signed input does it here, after its signer check.
+//! Using up a nonce: every signed input but `CancelOrder` does it here, after its signer check.
 
 use super::Ledger;
 use clob_engine_core::{AccountId, RejectReason, Signer, Timestamp};
@@ -19,13 +19,30 @@ impl Ledger {
 		nonce: u64,
 		now: Timestamp,
 	) -> Result<(), RejectReason> {
+		self.check_nonce(account, signer, nonce, now)?;
+		self.spend_nonce(account, nonce);
+		Ok(())
+	}
+
+	/// What `use_nonce` would answer.
+	pub(crate) fn check_nonce(
+		&self,
+		account: &AccountId,
+		signer: &Signer,
+		nonce: u64,
+		now: Timestamp,
+	) -> Result<(), RejectReason> {
 		check_lead(signer, nonce, now)?;
-		let window = self.nonces.entry(*account).or_default();
-		if !window.is_fresh(nonce) {
+		let window = self.nonces.get(account);
+		if window.is_some_and(|window| !window.is_fresh(nonce)) {
 			return Err(RejectReason::NonceReused);
 		}
-		window.record(nonce);
 		Ok(())
+	}
+
+	/// Uses up a nonce that `check_nonce` passed.
+	pub(super) fn spend_nonce(&mut self, account: &AccountId, nonce: u64) {
+		self.nonces.entry(*account).or_default().record(nonce);
 	}
 
 	/// Whether the ledger knows `account`: it has a free balance, or has spent a nonce. A
