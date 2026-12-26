@@ -1,0 +1,302 @@
+//! The single-threaded account state machine. `Ledger::apply` takes records in `seq` order
+//! and returns what happened. It never does I/O and never reads a clock.
+
+mod chain;
+#[cfg(test)]
+mod tests;
+
+pub use chain::ChainCursor;
+
+use crate::{Available, Input, Record, Routes};
+use clob_engine_core::{
+	hash::keccak256, AccountId, BalanceError, EngineMode, GroupId, Message, Output, Timestamp,
+};
+use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
+use scale_codec::Encode;
+use std::collections::BTreeMap;
+
+/// How a ledger is set up. It is configuration of the journal, not state: it changes results,
+/// so it is fixed for the life of a journal, and whoever stores the records must store it
+/// beside them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerConfig {
+	/// This ledger's own group.
+	pub id: GroupId,
+	/// Which matcher group owns each market.
+	pub routes: Routes,
+	/// How many chain blocks a withdraw request waits for money that orders hold.
+	pub withdraw_blocks: u32,
+}
+
+impl Default for LedgerConfig {
+	fn default() -> LedgerConfig {
+		LedgerConfig {
+			id: 0,
+			routes: Routes::single(1),
+			withdraw_blocks: 20,
+		}
+	}
+}
+
+/// A message for a matcher group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outbound {
+	/// The group to send it to.
+	pub to: GroupId,
+	/// The message.
+	pub message: Message,
+}
+
+/// What one record caused.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+	/// Events, in the order they happened.
+	pub outputs: Vec<Output>,
+	/// Messages for the matchers, in sending order.
+	pub messages: Vec<Outbound>,
+}
+
+/// A record the ledger cannot apply. Every variant means the journal disagrees with the
+/// ledger's state (or the ledger has a bug), so an `Err` is fatal: the caller stops applying
+/// records and alerts. An `Err` leaves the state as it was, `last_seq` included, and replaying
+/// the journal reproduces the same error at the same `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LedgerError {
+	/// The record's seq is not `last_seq + 1`.
+	#[error("expected seq {expected}, got {got}")]
+	SeqGap {
+		/// `last_seq + 1`.
+		expected: Seq,
+		/// The record's seq.
+		got: Seq,
+	},
+	/// The record's timestamp is before the last record's.
+	#[error("timestamp {got} is earlier than {last}")]
+	TimeWentBack {
+		/// The last record's timestamp.
+		last: Timestamp,
+		/// The record's timestamp.
+		got: Timestamp,
+	},
+	/// `MarketCreated` for an id already listed.
+	#[error("market {0} already exists")]
+	MarketExists(MarketId),
+	/// An input names a market that is not listed.
+	#[error("market {0} is unknown")]
+	UnknownMarket(MarketId),
+	/// `MarketCreated` or `MarketUpdated` with a config, price, or funding the chain would
+	/// not accept.
+	#[error("market {0} has an invalid config, price, or funding split")]
+	InvalidMarket(MarketId),
+	/// `MarketUpdated` changes a field that is fixed at listing.
+	#[error("market {0} update changes its assets, tick size, or lot size")]
+	MarketChanged(MarketId),
+	/// `MarketCreated` before `TreasurySet`.
+	#[error("a market was created before any treasury was set")]
+	TreasuryUnset,
+	/// `Withdrawn` or `WithdrawFailed` for a request with no open payout.
+	#[error("withdraw request {0} is unknown")]
+	UnknownWithdrawal(WithdrawId),
+	/// `WithdrawRequested` for an id whose payout is still open.
+	#[error("withdraw request {0} was already answered")]
+	DuplicateWithdrawal(WithdrawId),
+	/// An input that only applies while the exchange is frozen.
+	#[error("the input needs the exchange to be frozen")]
+	NotFrozen,
+	/// `Unfrozen` carries an epoch other than the ledger's epoch plus one.
+	#[error("expected epoch {expected}, got {got}")]
+	WrongEpoch {
+		/// The epoch the ledger expects.
+		expected: Epoch,
+		/// The input's epoch.
+		got: Epoch,
+	},
+	/// `Unfrozen` carries a ledger that is not strictly sorted by `(account, asset)`.
+	#[error("the ledger snapshot is not strictly sorted by (account, asset)")]
+	InvalidLedger,
+	/// A balance change the state cannot take.
+	#[error(transparent)]
+	Balance(#[from] BalanceError),
+	/// An amount does not fit its type.
+	#[error("arithmetic overflow")]
+	Overflow,
+	/// A `ChainBlock` marker with a number not above the last marker's.
+	#[error("chain block {got} does not follow block {last}")]
+	ChainBlockOutOfOrder {
+		/// The last marker's block number.
+		last: u32,
+		/// The new marker's block number.
+		got: u32,
+	},
+	/// A `ChainBlock` marker before the last marker's chain inputs all arrived.
+	#[error("chain block {number} expected {expected} inputs but only {seen} arrived")]
+	ChainBlockIncomplete {
+		/// The last marker's block number.
+		number: u32,
+		/// The chain inputs it announced.
+		expected: u32,
+		/// The chain inputs applied since.
+		seen: u32,
+	},
+	/// A chain input after the last marker's announced inputs all arrived.
+	#[error("chain block {number} already has all its inputs")]
+	UnexpectedChainInput {
+		/// The last marker's block number.
+		number: u32,
+	},
+	/// `Returns` whose run starts at or below the last matcher record already applied.
+	#[error("returns of group {from} start at {first}, but {applied} is already applied")]
+	StaleReturns {
+		/// The matcher group.
+		from: GroupId,
+		/// The last seq of that group already applied.
+		applied: Seq,
+		/// The first seq of the refused run.
+		first: Seq,
+	},
+	/// The record at this seq carries an input the ledger does not handle yet.
+	#[error("the input of record {0} is not supported yet")]
+	Unsupported(Seq),
+}
+
+/// The whole ledger state. Every collection is ordered, so the SCALE encoding, and therefore
+/// `state_hash`, depends only on the state, never on history or hashing seeds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+pub struct Ledger {
+	last_seq: Seq,
+	last_timestamp: Timestamp,
+	epoch: Epoch,
+	mode: EngineMode,
+	treasury: Option<AccountId>,
+	fee_account: Option<AccountId>,
+	markets: BTreeMap<MarketId, MarketConfig>,
+	available: Available,
+	chain: Option<ChainCursor>,
+	/// Configuration, not state: left out of the encoding (and of `state_hash`). Whoever
+	/// replays the records sets it with `with_config`.
+	#[codec(skip)]
+	config: LedgerConfig,
+}
+
+impl Ledger {
+	/// The same state with another configuration. Set it before the first record: a ledger
+	/// that replays a journal needs the configuration the journal was written with.
+	pub fn with_config(self, config: LedgerConfig) -> Ledger {
+		Ledger { config, ..self }
+	}
+
+	/// Applies one record. `record.seq` must be `last_seq() + 1` (so the first record is 1)
+	/// and timestamps must not go backwards. An error leaves the ledger as it was.
+	pub fn apply(&mut self, record: &Record) -> Result<Step, LedgerError> {
+		let expected = self.last_seq.checked_add(1).ok_or(LedgerError::Overflow)?;
+		if record.seq != expected {
+			return Err(LedgerError::SeqGap {
+				expected,
+				got: record.seq,
+			});
+		}
+		if record.timestamp < self.last_timestamp {
+			return Err(LedgerError::TimeWentBack {
+				last: self.last_timestamp,
+				got: record.timestamp,
+			});
+		}
+		let chain = self.next_cursor(&record.input)?;
+		let step = self.dispatch(record)?;
+		self.chain = chain;
+		self.last_seq = record.seq;
+		self.last_timestamp = record.timestamp;
+		Ok(step)
+	}
+
+	/// Runs the input's handler. A handler that fails must not have changed anything.
+	fn dispatch(&mut self, record: &Record) -> Result<Step, LedgerError> {
+		match &record.input {
+			Input::MarketCreated {
+				id,
+				config,
+				initial_price_ticks,
+				base_amount,
+				quote_amount,
+				base_credited,
+				quote_credited,
+			} => self.market_created(
+				*id,
+				config,
+				*initial_price_ticks,
+				(*base_amount, *quote_amount),
+				(*base_credited, *quote_credited),
+			)?,
+			Input::MarketUpdated { id, config } => self.market_updated(*id, config)?,
+			Input::Deposited { who, asset, amount } => self.deposited(who, *asset, *amount)?,
+			Input::ModeChanged { mode } => self.mode_changed(*mode),
+			Input::TreasurySet { account } => self.treasury = Some(*account),
+			Input::FeeAccountSet { account } => self.fee_account = Some(*account),
+			// These only move the chain cursor; the last two are journalled for the
+			// projection.
+			Input::ChainBlock { .. }
+			| Input::WithdrawRejected { .. }
+			| Input::BatchSettled { .. } => {}
+			Input::PlaceOrder(_)
+			| Input::CancelOrder(_)
+			| Input::CancelAll(_)
+			| Input::ApproveAgent(_)
+			| Input::RevokeAgent(_)
+			| Input::Amend(_)
+			| Input::PlaceStop(_)
+			| Input::RunTriggeredStop
+			| Input::WithdrawRequested { .. }
+			| Input::Withdrawn { .. }
+			| Input::WithdrawFailed { .. }
+			| Input::EmergencyWithdrawn { .. }
+			| Input::Unfrozen { .. }
+			| Input::Returns(_) => return Err(LedgerError::Unsupported(record.seq)),
+		}
+		Ok(Step::default())
+	}
+
+	/// Keccak-256 of the SCALE-encoded state. Equal states have equal hashes.
+	pub fn state_hash(&self) -> Root {
+		keccak256(&self.encode())
+	}
+
+	/// The seq of the last applied record; 0 before the first.
+	pub fn last_seq(&self) -> Seq {
+		self.last_seq
+	}
+
+	/// The timestamp of the last applied record; 0 before the first.
+	pub fn last_timestamp(&self) -> Timestamp {
+		self.last_timestamp
+	}
+
+	/// The current settlement epoch.
+	pub fn epoch(&self) -> Epoch {
+		self.epoch
+	}
+
+	/// The exchange mode, as the chain last reported it.
+	pub fn mode(&self) -> EngineMode {
+		self.mode
+	}
+
+	/// The treasury account; `None` before `TreasurySet`.
+	pub fn treasury(&self) -> Option<AccountId> {
+		self.treasury
+	}
+
+	/// The free balance of `account` in `asset`; zero if none.
+	pub fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
+		self.available.get(account, asset)
+	}
+
+	/// The rules of market `id`, if listed.
+	pub fn market(&self, id: MarketId) -> Option<&MarketConfig> {
+		self.markets.get(&id)
+	}
+
+	/// The cursor of the last `ChainBlock` marker; `None` before the first.
+	pub fn chain_cursor(&self) -> Option<ChainCursor> {
+		self.chain
+	}
+}

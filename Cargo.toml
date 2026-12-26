@@ -2,6 +2,7 @@
 members = [
 	"clob-primitives",
 	"clob-engine-core",
+	"clob-ledger-core",
 ]
 resolver = "2"
 
@@ -12,6 +13,7 @@ rust-version = "1.88"
 repository = "https://github.com/DuanTranHuy/clob-core"
 
 [workspace.dependencies]
+clob-engine-core = { path = "clob-engine-core", version = "0.3" }
 # Not the exact version, so that a release of the primitives alone does not release the engine too.
 # Raise it when the engine needs something newer.
 clob-primitives = { path = "clob-primitives", version = "0.1", default-features = false }

@@ -180,6 +180,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "clob-ledger-core"
+version = "0.1.0"
+dependencies = [
+ "clob-engine-core",
+ "clob-primitives",
+ "parity-scale-codec",
+ "thiserror",
+]
+
+[[package]]
 name = "clob-primitives"
 version = "0.1.4"
 dependencies = [

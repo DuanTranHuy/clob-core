@@ -1,0 +1,17 @@
+[package]
+name = "clob-ledger-core"
+version = "0.1.0"
+description = "The account ledger of a spot exchange: free balances and chain inputs."
+license = "Apache-2.0"
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+repository = { workspace = true }
+readme = "README.md"
+publish = false
+
+[dependencies]
+clob-engine-core = { workspace = true }
+clob-primitives = { workspace = true, features = ["std"] }
+scale-codec = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }

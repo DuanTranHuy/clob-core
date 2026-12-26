@@ -1,0 +1,96 @@
+//! Free balances per account and asset: money no order holds and no withdrawal has taken.
+
+use clob_engine_core::{AccountId, BalanceError};
+use clob_primitives::AssetKind;
+use scale_codec::Encode;
+use std::collections::BTreeMap;
+
+/// Every free balance, keyed by `(account, asset)`, in the asset's smallest units. Zero
+/// balances are not stored, so equal balances always encode (and hash) the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+pub struct Available {
+	entries: BTreeMap<(AccountId, AssetKind), u128>,
+}
+
+impl Available {
+	/// The free balance of `account` in `asset`; zero if none is stored.
+	pub fn get(&self, account: &AccountId, asset: AssetKind) -> u128 {
+		self.entries
+			.get(&(*account, asset))
+			.copied()
+			.unwrap_or_default()
+	}
+
+	/// What the balance would be after a credit of `amount`.
+	pub(crate) fn after_credit(
+		&self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<u128, BalanceError> {
+		self.get(account, asset)
+			.checked_add(amount)
+			.ok_or(BalanceError::Overflow)
+	}
+
+	/// Adds `amount`. On an error nothing changes.
+	pub(crate) fn credit(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		let after = self.after_credit(account, asset, amount)?;
+		if after > 0 {
+			self.entries.insert((*account, asset), after);
+		}
+		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const ALICE: AccountId = AccountId([1; 20]);
+	const BOB: AccountId = AccountId([2; 20]);
+
+	#[test]
+	fn credits_add_up_per_account_and_asset() {
+		let mut available = Available::default();
+		available.credit(&ALICE, AssetKind::Native, 70).unwrap();
+		available.credit(&ALICE, AssetKind::Native, 30).unwrap();
+		available.credit(&ALICE, AssetKind::Asset(1), 5).unwrap();
+		assert_eq!(available.get(&ALICE, AssetKind::Native), 100);
+		assert_eq!(available.get(&ALICE, AssetKind::Asset(1)), 5);
+		assert_eq!(available.get(&BOB, AssetKind::Native), 0);
+	}
+
+	#[test]
+	fn available_stores_no_zero() {
+		let mut a = Available::default();
+		a.credit(&ALICE, AssetKind::Native, 0).unwrap();
+		assert_eq!(a.encode(), Available::default().encode());
+		a.credit(&ALICE, AssetKind::Native, 5).unwrap();
+		a.credit(&BOB, AssetKind::Native, 0).unwrap();
+		let mut b = Available::default();
+		b.credit(&ALICE, AssetKind::Native, 2).unwrap();
+		b.credit(&ALICE, AssetKind::Native, 3).unwrap();
+		assert_eq!(a, b);
+		assert_eq!(a.encode(), b.encode());
+	}
+
+	#[test]
+	fn an_overflowing_credit_changes_nothing() {
+		let mut available = Available::default();
+		available
+			.credit(&ALICE, AssetKind::Native, u128::MAX)
+			.unwrap();
+		let before = available.clone();
+		assert_eq!(
+			available.credit(&ALICE, AssetKind::Native, 1),
+			Err(BalanceError::Overflow)
+		);
+		assert_eq!(available, before);
+	}
+}

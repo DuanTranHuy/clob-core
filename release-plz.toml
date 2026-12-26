@@ -17,6 +17,11 @@ name = "clob-engine-core"
 # Keep the engine's tags as they are. `clob-primitives` uses the default, with its name in front.
 git_tag_name = "v{{ version }}"
 
+# Not released yet.
+[[package]]
+name = "clob-ledger-core"
+release = false
+
 [changelog]
 body = """
 
