@@ -2,6 +2,7 @@
 //! no accounts, nonces, or signers. `Matcher::apply` takes records in `seq` order and returns
 //! what happened. It never does I/O and never reads a clock.
 
+mod amend;
 mod cancel;
 mod fees;
 mod legs;
@@ -262,9 +263,10 @@ impl Matcher {
 				self.legs.opened(order.account, order.market)?;
 				self.place_order(seq, order, *funds)?
 			}
+			Message::Amend { amend, base, quote } => self.amend(seq, amend, *base, *quote)?,
 			Message::Cancel { cancel } => self.cancel(cancel)?,
 			Message::CancelAll { cancel } => self.cancel_all(cancel)?,
-			Message::PlaceStop { .. } | Message::Amend { .. } | Message::ReleaseFor { .. } => {
+			Message::PlaceStop { .. } | Message::ReleaseFor { .. } => {
 				return Err(MatcherError::Unsupported(seq));
 			}
 		};

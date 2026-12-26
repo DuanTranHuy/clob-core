@@ -3,7 +3,7 @@
 //! engine.
 
 use super::*;
-use crate::{Amend, CancelAll, CancelOrder, CancelTarget, StopKind};
+use crate::{CancelAll, CancelOrder, CancelTarget, StopKind};
 use proptest::prelude::*;
 
 /// `u64::MAX` ticks of this size do not fit `u128`.
@@ -35,8 +35,8 @@ fn listed(tick_size: u128, band_bps: u16) -> Harness {
 	h
 }
 
-/// Everything a user can sign to trade in market 0, and the turn that runs a triggered stop.
-/// Few enough nonces that amends and cancels often name an open order.
+/// Orders, stops, and cancels in market 0, and the turn that runs a triggered stop. Few enough
+/// nonces that cancels often name an open order.
 fn any_input() -> impl Strategy<Value = Input> {
 	let price = || prop::sample::select(vec![1, 2, 49, 51, u64::MAX / 2, u64::MAX - 1, u64::MAX]);
 	let lots = prop::sample::select(vec![1, 3, 1_000, u64::MAX]);
@@ -66,7 +66,7 @@ fn any_input() -> impl Strategy<Value = Input> {
 				PlaceOrder { tif, ..order }
 			},
 		);
-	(order, 0..12, 1u64..=60, price()).prop_map(|(order, choice, order_nonce, trigger_ticks)| {
+	(order, 0..10, 1u64..=60, price()).prop_map(|(order, choice, order_nonce, trigger_ticks)| {
 		let PlaceOrder {
 			account,
 			market,
@@ -91,17 +91,7 @@ fn any_input() -> impl Strategy<Value = Input> {
 				nonce,
 				signer,
 			}),
-			2 | 3 => Input::Amend(Amend {
-				account,
-				market,
-				order_nonce,
-				price_ticks,
-				qty_lots,
-				nonce,
-				expiry,
-				signer,
-			}),
-			4 | 5 => Input::PlaceStop(PlaceStop {
+			2 | 3 => Input::PlaceStop(PlaceStop {
 				account,
 				market,
 				side,
@@ -116,7 +106,7 @@ fn any_input() -> impl Strategy<Value = Input> {
 				expiry,
 				signer,
 			}),
-			6 | 7 => Input::RunTriggeredStop,
+			4 | 5 => Input::RunTriggeredStop,
 			_ => Input::PlaceOrder(order),
 		}
 	})

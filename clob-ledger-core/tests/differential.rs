@@ -3,12 +3,12 @@
 
 mod common;
 
-use clob_engine_core::{AccountId, FeeInterval, FillCap};
-use clob_ledger_core::{Fused, FusedError, Input, Record};
+use clob_engine_core::{AccountId, FeeInterval, FillCap, Output, Signer};
+use clob_ledger_core::{Fused, FusedError, Input, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketId};
 use common::{
-	assert_locks_match_orders,
-	ops::{accounts, any_case, prompt_fee_case, Case, MARKETS},
+	acct, assert_locks_match_orders,
+	ops::{accounts, amend_case, any_case, prompt_fee_amend_case, prompt_fee_case, Case, MARKETS},
 	oracle::Oracle,
 };
 use proptest::prelude::*;
@@ -35,10 +35,55 @@ fn balances(fused: &Fused) -> Balances {
 		.collect()
 }
 
-/// Applies `record`. A refusal must come from the ledger and change nothing.
+/// Checks `cancel_rejection` and `cancel_all_rejection` against what `record` did to `before`:
+/// they give the rejection it answers, or `None` when it does not reject. A rejected cancel
+/// changes nothing, so it leaves what a record that does nothing leaves.
+fn check_prediction(
+	before: &Fused,
+	after: &Fused,
+	record: &Record,
+	answer: &Result<Vec<Output>, FusedError>,
+) -> Result<(), TestCaseError> {
+	let predicted = match &record.input {
+		Input::CancelOrder(cancel) => before.cancel_rejection(record.timestamp, cancel),
+		Input::CancelAll(cancel) => before.cancel_all_rejection(record.timestamp, cancel),
+		_ => return Ok(()),
+	};
+	let Some(rejection) = predicted else {
+		let rejected = answer.as_ref().is_ok_and(|outputs| {
+			let rejects = |output: &Output| matches!(output, Output::CancelRejected { .. });
+			outputs.iter().any(rejects)
+		});
+		prop_assert!(!rejected, "not predicted: {:?} at {:?}", answer, record);
+		return Ok(());
+	};
+	prop_assert_eq!(answer, &Ok(vec![rejection]), "{:?}", record);
+	// An agent without a grant may do nothing, but time moves on and may pay out fees.
+	let nothing = Record {
+		input: Input::RevokeAgent(RevokeAgent {
+			account: acct(0),
+			agent_id: [0; 32],
+			nonce: 0,
+			signer: Signer::Agent([u8::MAX; 32]),
+		}),
+		..*record
+	};
+	let mut idle = before.clone();
+	prop_assert!(idle.apply(&nothing).is_ok());
+	prop_assert!(after.ledger() == idle.ledger(), "{:?}", record);
+	prop_assert!(after.balances().eq(idle.balances()), "{:?}", record);
+	let (ours, theirs) = (after.matcher().open_orders(), idle.matcher().open_orders());
+	prop_assert!(ours.eq(theirs), "{:?}", record);
+	Ok(())
+}
+
+/// Applies `record`. A refusal must come from the ledger and change nothing, and the answer to
+/// a cancel must be the one predicted.
 fn apply(fused: &mut Fused, record: &Record) -> Result<Result<String, String>, TestCaseError> {
 	let before = fused.clone();
-	match fused.apply(record) {
+	let answer = fused.apply(record);
+	check_prediction(&before, fused, record, &answer)?;
+	match answer {
 		Ok(outputs) => Ok(Ok(format!("{outputs:?}"))),
 		Err(FusedError::Ledger(error)) => {
 			prop_assert!(*fused == before, "{:?} changed something", record);
@@ -113,6 +158,13 @@ proptest! {
 	#[test]
 	fn fused_matches_v02_balance_by_balance(case in prompt_fee_case()) {
 		compare(&case, |ours, theirs| ours == theirs)?;
+	}
+
+	/// Every other journal has a few amends; these have two for every three orders.
+	#[test]
+	fn fused_matches_v02_with_amends(case in amend_case(), prompt in prompt_fee_amend_case()) {
+		compare(&case, |_, _| true)?;
+		compare(&prompt, |ours, theirs| ours == theirs)?;
 	}
 
 	#[test]

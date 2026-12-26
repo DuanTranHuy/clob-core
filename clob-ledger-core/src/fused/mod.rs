@@ -198,6 +198,27 @@ fn forwarded(input: &Input) -> MatcherInput {
 		Input::MarketUpdated { id, config } => MatcherInput::MarketUpdated { id, config },
 		Input::ModeChanged { mode } => MatcherInput::ModeChanged { mode },
 		Input::FeeAccountSet { account } => MatcherInput::FeeAccountSet { account },
-		_ => MatcherInput::Advance,
+		// Task 12 forwards it; until then the ledger refuses the record before this point.
+		Input::Unfrozen { .. } => MatcherInput::Advance,
+		// Only the ledger needs these. A user input gets here when the ledger answered it
+		// alone. Listed one by one, so that a new variant does not compile until it is placed.
+		Input::Deposited { .. }
+		| Input::TreasurySet { .. }
+		| Input::PlaceOrder(_)
+		| Input::CancelOrder(_)
+		| Input::WithdrawRequested { .. }
+		| Input::Withdrawn { .. }
+		| Input::WithdrawFailed { .. }
+		| Input::EmergencyWithdrawn { .. }
+		| Input::ChainBlock { .. }
+		| Input::WithdrawRejected { .. }
+		| Input::BatchSettled { .. }
+		| Input::CancelAll(_)
+		| Input::ApproveAgent(_)
+		| Input::RevokeAgent(_)
+		| Input::Amend(_)
+		| Input::PlaceStop(_)
+		| Input::RunTriggeredStop
+		| Input::Returns(_) => MatcherInput::Advance,
 	}
 }

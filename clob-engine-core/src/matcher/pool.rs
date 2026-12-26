@@ -28,13 +28,29 @@ impl Pool {
 		if funds.amount == 0 {
 			return Ok(());
 		}
-		let held = self.totals.get(&funds.asset).copied().unwrap_or(0);
-		let total = held
-			.checked_add(funds.amount)
-			.ok_or(BalanceError::Overflow)?;
+		let total = self.total_with(funds)?;
 		self.credit(account, funds.asset, funds.amount)?;
 		self.totals.insert(funds.asset, total);
 		Ok(())
+	}
+
+	/// `attach` for funds in two different assets: both, or on an error neither.
+	pub(super) fn attach_both(
+		&mut self,
+		account: &AccountId,
+		first: Funds,
+		second: Funds,
+	) -> Result<(), BalanceError> {
+		// The second cannot use up the room of the first, which is in another asset.
+		self.total_with(first)?;
+		self.attach(account, second)?;
+		self.attach(account, first)
+	}
+
+	/// What the pool would hold of the asset with `funds` on top.
+	fn total_with(&self, funds: Funds) -> Result<u128, BalanceError> {
+		let held = self.totals.get(&funds.asset).copied().unwrap_or(0);
+		held.checked_add(funds.amount).ok_or(BalanceError::Overflow)
 	}
 
 	/// Adds `amount` to `available`.
@@ -114,6 +130,11 @@ impl Pool {
 		Ok(())
 	}
 
+	/// What `account` has available in `asset`: funds of the current record.
+	pub(super) fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
+		self.balances.get(account, asset).available
+	}
+
 	/// What `account` has locked in `asset`.
 	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.balances.get(account, asset).locked
@@ -145,7 +166,7 @@ impl Pool {
 	pub(super) fn sweep(&mut self) -> Result<Vec<Return>, BalanceError> {
 		let mut credits = Vec::new();
 		for (account, asset) in std::mem::take(&mut self.touched) {
-			let amount = self.balances.get(&account, asset).available;
+			let amount = self.available(&account, asset);
 			if amount == 0 {
 				continue;
 			}

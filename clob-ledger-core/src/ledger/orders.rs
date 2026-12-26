@@ -1,11 +1,11 @@
-//! `PlaceOrder`, `CancelOrder`, and `CancelAll`: the ledger's half of the checks, the debit, and
-//! the message that carries the funds. Checks that need the book are the matcher's.
+//! `PlaceOrder`, `Amend`, `CancelOrder`, and `CancelAll`: the ledger's half of the checks, the
+//! debit, and the message that carries the funds. Checks that need the book are the matcher's.
 
 use super::{Ledger, LedgerError, Outbound, Step};
 use clob_engine_core::{
-	lock::{order_funds, order_is_well_formed, OrderFunds},
-	AccountId, CancelAll, CancelOrder, CancelTarget, EngineMode, Funds, Message, Output,
-	PlaceOrder, RejectReason, Signer, Timestamp,
+	lock::{lock_of, order_funds, order_is_well_formed, OrderFunds},
+	AccountId, Amend, CancelAll, CancelOrder, CancelTarget, EngineMode, Funds, Message, Output,
+	PlaceOrder, RejectReason, Side, Signer, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use std::collections::BTreeSet;
@@ -24,6 +24,27 @@ fn order_rejected(order: &PlaceOrder, reason: RejectReason) -> Step {
 		nonce: order.nonce,
 		reason,
 	})
+}
+
+/// The `(base, quote)` to attach to `amend`: of each asset what the amended order would lock if
+/// it were on that asset's side, or all that is free if that is less.
+///
+/// `Amend` names no side, so the ledger cannot tell which of the two matters. The matcher adds
+/// the old lock and passes the amend if that covers the new one. More than the whole new lock
+/// could not change its answer, and with less attached there was no more to give, so it answers
+/// as if it saw the whole free balance. A lock that does not fit `u128` may be on the side the
+/// order is not on, so it is not refused here.
+pub(crate) fn amend_funds(
+	config: &MarketConfig,
+	amend: &Amend,
+	free_base: u128,
+	free_quote: u128,
+) -> (u128, u128) {
+	let attach = |side, free: u128| {
+		lock_of(config, side, amend.price_ticks, amend.qty_lots)
+			.map_or(free, |(_, lock)| lock.min(free))
+	};
+	(attach(Side::Sell, free_base), attach(Side::Buy, free_quote))
 }
 
 impl Ledger {
@@ -108,6 +129,63 @@ impl Ledger {
 				},
 			}],
 		})
+	}
+
+	/// Debits what `amend` could need of either asset and sends it to the market's group; the
+	/// matcher finds the order, makes the other checks, and returns what is not used. The order
+	/// keeps its leg, so no other is opened. The signer check and the nonce work as in
+	/// `place_order`.
+	pub(super) fn amend(&mut self, now: Timestamp, amend: &Amend) -> Result<Step, LedgerError> {
+		let rejected = |reason| {
+			Ok(answer(Output::AmendRejected {
+				account: amend.account,
+				market: amend.market,
+				order_nonce: amend.order_nonce,
+				nonce: amend.nonce,
+				reason,
+			}))
+		};
+		let signed = self
+			.check_signer(&amend.account, &amend.signer, now)
+			.and_then(|()| self.check_nonce(&amend.account, &amend.signer, amend.nonce, now));
+		if let Err(reason) = signed {
+			return rejected(reason);
+		}
+		let config = match self.amendable(now, amend) {
+			Ok(config) => *config,
+			Err(reason) => {
+				self.spend_nonce(&amend.account, amend.nonce);
+				return rejected(reason);
+			}
+		};
+		let free = |asset| self.available.get(&amend.account, asset);
+		let (base, quote) = amend_funds(&config, amend, free(config.base), free(config.quote));
+		// Neither debit can fail: each takes at most what is free, and a valid market has two
+		// distinct assets.
+		self.available.debit(&amend.account, config.base, base)?;
+		self.available.debit(&amend.account, config.quote, quote)?;
+		self.spend_nonce(&amend.account, amend.nonce);
+		Ok(Step {
+			outputs: Vec::new(),
+			messages: vec![Outbound {
+				to: self.config.routes.group_of(amend.market),
+				message: Message::Amend {
+					amend: *amend,
+					base,
+					quote,
+				},
+			}],
+		})
+	}
+
+	/// The market's rules if `amend` may go to the matcher. Without an open leg there is no
+	/// order to amend.
+	fn amendable(&self, now: Timestamp, amend: &Amend) -> Result<&MarketConfig, RejectReason> {
+		let config = self.tradable(now, amend.expiry, amend.market)?;
+		if self.open_legs(&amend.account, amend.market) == 0 {
+			return Err(RejectReason::UnknownOrder);
+		}
+		Ok(config)
 	}
 
 	/// The checks every input that can trade starts with, after its nonce: the signature has

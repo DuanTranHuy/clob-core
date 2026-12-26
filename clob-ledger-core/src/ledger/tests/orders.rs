@@ -11,7 +11,7 @@ use clob_engine_core::{
 };
 
 /// Market 0 listed; account 1 has 1_000 quote and 1_000 base.
-fn funded() -> Harness {
+pub(super) fn funded() -> Harness {
 	let mut h = Harness::listed();
 	h.deposit(acct(1), QUOTE, 1_000);
 	h.deposit(acct(1), BASE, 1_000);
@@ -33,14 +33,14 @@ fn placed(order: PlaceOrder, asset: AssetKind, amount: u128) -> Step {
 	})
 }
 
-fn sent(message: Message) -> Step {
+pub(super) fn sent(message: Message) -> Step {
 	Step {
 		outputs: vec![],
 		messages: vec![Outbound { to: 1, message }],
 	}
 }
 
-fn answered(output: Output) -> Step {
+pub(super) fn answered(output: Output) -> Step {
 	Step {
 		outputs: vec![output],
 		messages: vec![],

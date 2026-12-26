@@ -23,7 +23,7 @@ fn rests_after_match(kind: OrderKind, tif: TimeInForce, capped: bool) -> bool {
 /// How an accepted order pays for what it trades. Either way the amount is locked before
 /// matching starts, and what is not spent is unlocked.
 #[derive(Clone, Copy)]
-enum Funding {
+pub(super) enum Funding {
 	/// Limit orders and market sells lock `amount` of `asset`: quote at the limit price for a
 	/// buy, base for a sell.
 	Locked { asset: AssetKind, amount: u128 },
@@ -33,13 +33,13 @@ enum Funding {
 }
 
 /// An order that passed every check, with what executing it needs.
-struct Accepted {
-	config: MarketConfig,
-	funding: Funding,
-	fee_account: AccountId,
+pub(super) struct Accepted {
+	pub(super) config: MarketConfig,
+	pub(super) funding: Funding,
+	pub(super) fee_account: AccountId,
 	/// (highest buy price, lowest sell price) as of the order's arrival; `None` is no limit.
 	/// Market orders stop matching at it.
-	band: (Option<u64>, Option<u64>),
+	pub(super) band: (Option<u64>, Option<u64>),
 }
 
 fn rejected(order: &PlaceOrder, reason: RejectReason) -> Vec<Output> {
@@ -82,7 +82,7 @@ fn funding(
 
 /// Whether `price` is inside `band` for `side`: a buy may not exceed the first bound, a sell
 /// may not go below the second.
-fn within_band(side: Side, price: u64, band: (Option<u64>, Option<u64>)) -> bool {
+pub(super) fn within_band(side: Side, price: u64, band: (Option<u64>, Option<u64>)) -> bool {
 	match side {
 		Side::Buy => band.0.is_none_or(|max| price <= max),
 		Side::Sell => band.1.is_none_or(|min| price >= min),
@@ -91,7 +91,7 @@ fn within_band(side: Side, price: u64, band: (Option<u64>, Option<u64>)) -> bool
 
 /// Whether an order on `side` at `price_ticks` would trade with the best order opposite it,
 /// whoever owns that order. A post-only order may not.
-fn crosses_book(book: &Book, side: Side, price_ticks: u64) -> bool {
+pub(super) fn crosses_book(book: &Book, side: Side, price_ticks: u64) -> bool {
 	book.best(side.opposite())
 		.is_some_and(|(best, _)| crosses(side, price_ticks, best))
 }
@@ -113,7 +113,7 @@ impl Matcher {
 
 	/// What every action that can trade needs: the exchange is active, the market is listed
 	/// and enabled, and fees have somewhere to go. Returns the market and the fee account.
-	fn trading(&self, market: MarketId) -> Result<(&Market, AccountId), RejectReason> {
+	pub(super) fn trading(&self, market: MarketId) -> Result<(&Market, AccountId), RejectReason> {
 		if self.mode != EngineMode::Active {
 			return Err(RejectReason::NotActive);
 		}
@@ -261,7 +261,7 @@ impl Matcher {
 	/// self-trade prevention, then rests or cancels what is left, pushing every output. A
 	/// taker with `Funding::Locked` must already lock `lock_of` its price and `qty_lots`, and
 	/// one with `Funding::Budget` its whole budget.
-	fn match_and_rest(
+	pub(super) fn match_and_rest(
 		&mut self,
 		taker: &Taker,
 		qty_lots: u64,

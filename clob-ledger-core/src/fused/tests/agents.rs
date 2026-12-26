@@ -6,7 +6,7 @@ use crate::{
 	nonce::NONCE_WINDOW,
 	ApproveAgent, RevokeAgent,
 };
-use clob_engine_core::{AgentId, CancelOrder, CancelTarget};
+use clob_engine_core::{AgentId, Amend, CancelOrder, CancelTarget};
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -221,15 +221,18 @@ fn replay_determinism_with_agents() {
 	assert_ne!(a.fused.state_hash(), b.fused.state_hash());
 }
 
-/// Orders and cancel-alls; `ledger/tests/nonces.rs` covers the grant changes.
+/// Orders, amends, and cancel-alls; `ledger/tests/nonces.rs` covers the grant changes.
 #[test]
 fn a_nonce_too_far_ahead_is_refused_and_not_used_up() {
 	let reason = |outputs: &[Output]| match outputs {
-		[Output::OrderRejected { reason, .. }] => Some(*reason),
+		[Output::OrderRejected { reason, .. } | Output::AmendRejected { reason, .. }] => {
+			Some(*reason)
+		}
 		[Output::CancelRejected { reason, .. }] => *reason,
 		_ => None,
 	};
-	let h = with_agent(7, DAY_MS);
+	let mut h = with_agent(7, DAY_MS);
+	h.place(limit(acct(1), Side::Buy, 50, 3, 2));
 	for (signer, lead) in [
 		(Signer::Account, MAX_WALLET_NONCE_LEAD_MS),
 		(by(7), MAX_AGENT_NONCE_LEAD_MS),
@@ -237,6 +240,16 @@ fn a_nonce_too_far_ahead_is_refused_and_not_used_up() {
 		let inputs = |nonce| {
 			[
 				Input::PlaceOrder(buy(nonce, signer)),
+				Input::Amend(Amend {
+					account: acct(1),
+					market: 0,
+					order_nonce: 2,
+					price_ticks: 50,
+					qty_lots: 2,
+					nonce,
+					expiry: u64::MAX,
+					signer,
+				}),
 				cancel_all(nonce, signer),
 			]
 		};

@@ -2,11 +2,12 @@
 
 use super::{
 	acct,
-	ops::{market_config, Case, Fault, NoncePick, Op, DAY_MS, FULL, HOUR_MS, TRADERS},
+	ops::{market_config, Case, Change, Fault, NoncePick, Op, DAY_MS, FULL, HOUR_MS, TRADERS},
 	FEES,
 };
 use clob_engine_core::{
-	AccountId, AgentId, CancelAll, CancelOrder, CancelTarget, PlaceOrder, Signer, Timestamp,
+	AccountId, AgentId, Amend, CancelAll, CancelOrder, CancelTarget, OrderKind, PlaceOrder, Side,
+	Signer, TimeInForce, Timestamp,
 };
 use clob_ledger_core::{ApproveAgent, Input, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
@@ -17,6 +18,11 @@ struct Sent {
 	account: AccountId,
 	market: MarketId,
 	nonce: u64,
+	side: Side,
+	price: u64,
+	qty: u64,
+	/// Whether its kind and its time in force let it rest.
+	can_rest: bool,
 }
 
 /// A record before it has its seq and its timestamp.
@@ -101,6 +107,39 @@ impl World {
 					nonce: self.nonce(account, place.nonce),
 					expiry: place.ttl.map_or(u64::MAX, |ttl| self.now + ttl),
 					signer: signer(place.agent),
+				})
+			}
+			Op::Amend(amend) => {
+				let could_rest = || self.sent.iter().rev().filter(|order| order.can_rest);
+				// Before the first such order there is nothing to name.
+				let Some(order) = amend
+					.back
+					.checked_rem(could_rest().count())
+					.and_then(|back| could_rest().nth(back))
+				else {
+					return vec![];
+				};
+				let account = amend.stranger.map_or(order.account, acct);
+				let market = order.market ^ u32::from(amend.wrong_market);
+				// Fresh nonces count up from one, so none gets this far.
+				let order_nonce = order.nonce ^ (u64::from(amend.wrong_nonce) << 40);
+				let (price_ticks, qty_lots) = match amend.change {
+					Change::Fewer(lots) => (order.price, (lots % order.qty.max(1)).max(1)),
+					Change::Across(qty) => match order.side {
+						Side::Buy => (55, qty),
+						Side::Sell => (45, qty),
+					},
+					Change::To { price, qty } => (price, qty),
+				};
+				Input::Amend(Amend {
+					account,
+					market,
+					order_nonce,
+					price_ticks,
+					qty_lots,
+					nonce: self.nonce(account, amend.nonce),
+					expiry: amend.ttl.map_or(u64::MAX, |ttl| self.now + ttl),
+					signer: signer(amend.agent),
 				})
 			}
 			Op::Cancel {
@@ -362,6 +401,11 @@ impl Case {
 					account: order.account,
 					market: order.market,
 					nonce: order.nonce,
+					side: order.side,
+					price: order.price_ticks,
+					qty: order.qty_lots,
+					can_rest: order.kind == OrderKind::Limit
+						&& matches!(order.tif, TimeInForce::Gtc | TimeInForce::PostOnly),
 				});
 			}
 		}

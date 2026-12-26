@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ChainCursor, LedgerConfig, Returns, Routes};
-use clob_engine_core::{Amend, BalanceError, EngineMode, PlaceStop, StopKind};
+use clob_engine_core::{BalanceError, EngineMode, PlaceStop, StopKind};
 
 fn treasury_set(seq: Seq, timestamp: Timestamp) -> Record {
 	Record {
@@ -371,16 +371,6 @@ fn an_unhandled_input_is_unsupported() {
 	let who = acct(1);
 	let signer = Signer::Account;
 	let inputs = [
-		Input::Amend(Amend {
-			account: who,
-			market: 0,
-			order_nonce: 1,
-			price_ticks: 50,
-			qty_lots: 1,
-			nonce: 2,
-			expiry: u64::MAX,
-			signer,
-		}),
 		Input::PlaceStop(PlaceStop {
 			account: who,
 			market: 0,

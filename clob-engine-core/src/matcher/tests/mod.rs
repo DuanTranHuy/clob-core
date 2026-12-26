@@ -1,3 +1,4 @@
+mod amend;
 mod band;
 mod cancel;
 mod cancel_all_timing;
@@ -14,9 +15,9 @@ mod stp;
 
 use super::{pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
 use crate::{
-	lock::{order_funds, OrderFunds},
-	AccountId, Balance, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind, Output,
-	PlaceOrder, Return, Side, Signer, Source, TimeInForce, Timestamp,
+	lock::{lock_of, order_funds, OrderFunds},
+	AccountId, Amend, Balance, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind,
+	Output, PlaceOrder, Return, Side, Signer, Source, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::BTreeMap;
@@ -146,6 +147,22 @@ fn message(seq: Seq, message: Message) -> MatcherInput {
 	}
 }
 
+/// The funds that `input` brings.
+fn attached(matcher: &Matcher, input: &MatcherInput) -> Vec<Funds> {
+	let MatcherInput::Message { message, .. } = input else {
+		return vec![];
+	};
+	match *message {
+		Message::Place { funds, .. } => vec![funds],
+		Message::Amend { amend, base, quote } => {
+			let config = matcher.market(amend.market).expect("listed").config;
+			let of = |asset, amount| Funds { asset, amount };
+			vec![of(config.base, base), of(config.quote, quote)]
+		}
+		_ => vec![],
+	}
+}
+
 /// Drives a matcher with consecutive seqs and a clock that advances 1 ms per record, and
 /// plays the ledger: it keeps the free balances, debits what it attaches, and counts the open
 /// legs.
@@ -225,11 +242,7 @@ impl Harness {
 	/// first record of an interval pays every accrual, and no other record touches one.
 	fn check_money(&self, before: &Matcher, record: &MatcherRecord, returns: &[Return]) {
 		let mut expected = before.pool.totals().clone();
-		if let MatcherInput::Message {
-			message: Message::Place { funds, .. },
-			..
-		} = &record.input
-		{
+		for funds in attached(before, &record.input) {
 			*expected.entry(funds.asset).or_insert(0) += funds.amount;
 		}
 		let mut credits = BTreeMap::new();
@@ -352,17 +365,21 @@ impl Harness {
 		}
 	}
 
-	/// Sends `order` with exactly `funds`, taken from the wallet.
-	fn send(&mut self, order: PlaceOrder, funds: Funds) -> Applied {
+	fn take(&mut self, account: AccountId, funds: Funds) {
 		if funds.amount > 0 {
 			let free = self
 				.wallet
-				.get_mut(&(order.account, funds.asset))
+				.get_mut(&(account, funds.asset))
 				.expect("the wallet holds the asset");
 			*free = free
 				.checked_sub(funds.amount)
 				.expect("the wallet covers the funds");
 		}
+	}
+
+	/// Sends `order` with exactly `funds`, taken from the wallet.
+	fn send(&mut self, order: PlaceOrder, funds: Funds) -> Applied {
+		self.take(order.account, funds);
 		*self.legs.entry((order.account, order.market)).or_insert(0) += 1;
 		self.apply(message(self.seq + 1, Message::Place { order, funds }))
 	}
@@ -371,6 +388,28 @@ impl Harness {
 	fn place(&mut self, order: PlaceOrder) -> Vec<Output> {
 		let funds = self.funds_of(&order);
 		self.send(order, funds).outputs
+	}
+
+	/// Sends `amend` with exactly these amounts, taken from the wallet.
+	fn send_amend(&mut self, amend: Amend, base: u128, quote: u128) -> Applied {
+		let input = message(self.seq + 1, Message::Amend { amend, base, quote });
+		for funds in attached(&self.matcher, &input) {
+			self.take(amend.account, funds);
+		}
+		self.apply(input)
+	}
+
+	/// Sends `amend` as the ledger would: with what it would lock on either side, or all that
+	/// is free if that is less.
+	fn amend(&mut self, amend: Amend) -> Vec<Output> {
+		let config = self.matcher.market(amend.market).expect("listed").config;
+		let funds = |side| {
+			let (asset, lock) =
+				lock_of(&config, side, amend.price_ticks, amend.qty_lots).expect("the lock fits");
+			lock.min(self.free(amend.account, asset))
+		};
+		let (base, quote) = (funds(Side::Sell), funds(Side::Buy));
+		self.send_amend(amend, base, quote).outputs
 	}
 
 	fn cancel(&mut self, cancel: CancelOrder) -> Applied {

@@ -1,9 +1,7 @@
 //! What a message does to the matcher's money, legs, and watermarks.
 
 use super::*;
-use crate::{
-	input::EngineMode, Amend, BalanceError, CancelReason, PlaceStop, RejectReason, StopKind,
-};
+use crate::{input::EngineMode, BalanceError, CancelReason, PlaceStop, RejectReason, StopKind};
 use proptest::prelude::*;
 
 fn place(h: &mut Harness, order: PlaceOrder) -> Applied {
@@ -380,16 +378,6 @@ fn other_messages_are_unsupported() {
 		expiry: u64::MAX,
 		signer,
 	};
-	let amend = Amend {
-		account,
-		market: 0,
-		order_nonce: 1,
-		price_ticks: 50,
-		qty_lots: 1,
-		nonce: 2,
-		expiry: u64::MAX,
-		signer,
-	};
 	let seq = h.next_seq();
 	for unsupported in [
 		Message::PlaceStop {
@@ -398,11 +386,6 @@ fn other_messages_are_unsupported() {
 				asset: BASE,
 				amount: 100,
 			},
-		},
-		Message::Amend {
-			amend,
-			base: 100,
-			quote: 500,
 		},
 		Message::ReleaseFor {
 			withdraw_id: 1,

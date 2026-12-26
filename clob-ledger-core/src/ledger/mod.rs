@@ -273,6 +273,7 @@ impl Ledger {
 				step.outputs = self.revoke_agent(record.timestamp, revoke);
 			}
 			Input::PlaceOrder(order) => step = self.place_order(record.timestamp, order)?,
+			Input::Amend(amend) => step = self.amend(record.timestamp, amend)?,
 			Input::CancelOrder(cancel) => step = self.cancel_order(record.timestamp, cancel),
 			Input::CancelAll(cancel) => step = self.cancel_all(record.timestamp, cancel),
 			Input::Returns(returns) if returns.released.is_empty() => {
@@ -283,8 +284,7 @@ impl Ledger {
 			Input::ChainBlock { .. }
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::Amend(_)
-			| Input::PlaceStop(_)
+			Input::PlaceStop(_)
 			| Input::RunTriggeredStop
 			| Input::WithdrawRequested { .. }
 			| Input::Withdrawn { .. }

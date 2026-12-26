@@ -68,6 +68,38 @@ pub struct Place {
 	pub(super) agent: Option<u8>,
 }
 
+/// What an amend asks for.
+#[derive(Clone, Copy, Debug)]
+pub enum Change {
+	/// The price the order was placed at, and at least one lot but, unless it had only one,
+	/// fewer than it was placed with.
+	Fewer(u64),
+	/// This many lots, at the last price the first band allows on the order's side, so that it
+	/// meets most of what rests opposite it.
+	Across(u64),
+	To {
+		price: u64,
+		qty: u64,
+	},
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Amending {
+	/// Counted back (modulo) from the last order sent that may rest: the older an order, the
+	/// likelier it is gone.
+	pub(super) back: usize,
+	/// As this account instead of the owner.
+	pub(super) stranger: Option<u8>,
+	pub(super) wrong_market: bool,
+	/// Names a nonce no order has.
+	pub(super) wrong_nonce: bool,
+	pub(super) change: Change,
+	pub(super) nonce: NoncePick,
+	/// As in [`Place`].
+	pub(super) ttl: Option<u64>,
+	pub(super) agent: Option<u8>,
+}
+
 /// Records that are often, not always, refused by both sides.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
@@ -89,6 +121,7 @@ pub enum Fault {
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
 	Place(Place),
+	Amend(Amending),
 	/// Cancels the `pick`-th order sent so far (modulo).
 	Cancel {
 		pick: usize,
@@ -182,6 +215,10 @@ fn market() -> impl Strategy<Value = MarketId> {
 	prop_oneof![12 => Just(0), 8 => Just(1), 1 => Just(2)]
 }
 
+fn ttl() -> impl Strategy<Value = Option<u64>> {
+	prop_oneof![12 => Just(None), 1 => (0u64..3).prop_map(Some)]
+}
+
 fn place() -> impl Strategy<Value = Op> {
 	let limit_tif = prop_oneof![
 		5 => Just(TimeInForce::Gtc),
@@ -205,14 +242,13 @@ fn place() -> impl Strategy<Value = Op> {
 	]);
 	let no_price = prop_oneof![20 => Just(0u64), 1 => Just(50u64)];
 	let at_market = (any_tif, no_price, qty).prop_map(|(t, p, q)| (OrderKind::Market, t, p, q));
-	let ttl = prop_oneof![12 => Just(None), 1 => (0u64..3).prop_map(Some)];
 	(
 		0..TRADERS,
 		market(),
 		select(vec![Side::Buy, Side::Sell]),
 		prop_oneof![4 => limit, 1 => at_market],
 		nonce(),
-		ttl,
+		ttl(),
 		agent(),
 	)
 		.prop_map(
@@ -225,6 +261,43 @@ fn place() -> impl Strategy<Value = Op> {
 					tif,
 					price,
 					qty,
+					nonce,
+					ttl,
+					agent,
+				})
+			},
+		)
+}
+
+fn amend() -> impl Strategy<Value = Op> {
+	// Every price from far below the market to far above it, so some cross, some do not, and
+	// some are out of the band. The largest quantities are more than most accounts can pay for.
+	let price = prop_oneof![30 => 44u64..=56, 1 => 0u64..=100, 1 => Just(u64::MAX)];
+	let qty = prop_oneof![20 => 1u64..=12, 6 => 10u64..=200, 1 => Just(0), 1 => Just(u64::MAX)];
+	let to = prop_oneof![40 => (price, qty), 2 => Just((u64::MAX, u64::MAX))];
+	let change = prop_oneof![
+		2 => any::<u64>().prop_map(Change::Fewer),
+		2 => (1u64..=20).prop_map(Change::Across),
+		3 => to.prop_map(|(price, qty)| Change::To { price, qty }),
+	];
+	(
+		prop_oneof![6 => 0usize..8, 1 => any::<usize>()],
+		prop_oneof![19 => Just(None), 1 => (0..TRADERS).prop_map(Some)],
+		prop::bool::weighted(0.03),
+		prop::bool::weighted(0.03),
+		change,
+		nonce(),
+		ttl(),
+		agent(),
+	)
+		.prop_map(
+			|(back, stranger, wrong_market, wrong_nonce, change, nonce, ttl, agent)| {
+				Op::Amend(Amending {
+					back,
+					stranger,
+					wrong_market,
+					wrong_nonce,
+					change,
 					nonce,
 					ttl,
 					agent,
@@ -333,7 +406,8 @@ fn fault() -> impl Strategy<Value = Op> {
 	.prop_map(Op::Fault)
 }
 
-fn op() -> impl Strategy<Value = Op> {
+/// `amends` is the weight of amends; everything else weighs 91.
+fn op(amends: u32) -> impl Strategy<Value = Op> {
 	let cancel_all = (
 		0..TRADERS,
 		prop_oneof![1 => Just(None), 1 => market().prop_map(Some)],
@@ -348,6 +422,7 @@ fn op() -> impl Strategy<Value = Op> {
 		});
 	prop_oneof![
 		60 => place(),
+		amends => amend(),
 		12 => cancel(),
 		3 => cancel_all,
 		6 => grant(),
@@ -356,16 +431,16 @@ fn op() -> impl Strategy<Value = Op> {
 	]
 }
 
-fn timed(min_wait: u64) -> impl Strategy<Value = Timed> {
+fn timed(min_wait: u64, amends: u32) -> impl Strategy<Value = Timed> {
 	let wait = prop_oneof![
 		20 => min_wait..=2,
 		2 => 100u64..2_000,
 		1 => Just(HOUR_MS),
 	];
-	(wait, op()).prop_map(|(wait, op)| Timed { wait, op })
+	(wait, op(amends)).prop_map(|(wait, op)| Timed { wait, op })
 }
 
-fn case(min_wait: u64, intervals: Vec<u64>) -> impl Strategy<Value = Case> {
+fn case(min_wait: u64, intervals: Vec<u64>, amends: u32) -> impl Strategy<Value = Case> {
 	(
 		select(vec![1usize, 2, 3, 1_024]),
 		select(intervals),
@@ -373,7 +448,7 @@ fn case(min_wait: u64, intervals: Vec<u64>) -> impl Strategy<Value = Case> {
 		prop::bool::weighted(0.9),
 		prop::bool::weighted(0.8),
 		select(vec![2_000u128, 50_000, 1 << 100]),
-		vec(timed(min_wait), 1..150),
+		vec(timed(min_wait, amends), 1..150),
 	)
 		.prop_map(
 			move |(
@@ -397,12 +472,28 @@ fn case(min_wait: u64, intervals: Vec<u64>) -> impl Strategy<Value = Case> {
 		)
 }
 
+/// The weight of amends in a journal of everything, and in one about amends.
+const SOME_AMENDS: u32 = 12;
+const MANY_AMENDS: u32 = 40;
+
+const ANY_INTERVAL: [u64; 3] = [1, 5, 1_000];
+
 /// Journals whose records may share a timestamp, with any fee interval.
 pub fn any_case() -> impl Strategy<Value = Case> {
-	case(0, vec![1, 5, 1_000])
+	case(0, ANY_INTERVAL.to_vec(), SOME_AMENDS)
 }
 
 /// Journals that pay every fee in the record it was charged in, as 0.2.1 does.
 pub fn prompt_fee_case() -> impl Strategy<Value = Case> {
-	case(1, vec![1])
+	case(1, vec![1], SOME_AMENDS)
+}
+
+/// `any_case` with two amends for every three orders.
+pub fn amend_case() -> impl Strategy<Value = Case> {
+	case(0, ANY_INTERVAL.to_vec(), MANY_AMENDS)
+}
+
+/// `prompt_fee_case` with two amends for every three orders.
+pub fn prompt_fee_amend_case() -> impl Strategy<Value = Case> {
+	case(1, vec![1], MANY_AMENDS)
 }

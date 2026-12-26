@@ -1,11 +1,12 @@
 mod agents;
+mod amend;
 mod cancel;
 mod place;
 
 use super::{forwarded, only_message, Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 use crate::{Input, LedgerError, Outbound, Record, Returns};
 use clob_engine_core::{
-	AccountId, Amend, CancelAll, EngineMode, FeeInterval, FillCap, MatcherInput, Message, Order,
+	AccountId, CancelAll, EngineMode, FeeInterval, FillCap, MatcherInput, Message, Order,
 	OrderKind, Output, PlaceOrder, PlaceStop, RejectReason, Side, Signer, StopKind, TimeInForce,
 	Timestamp,
 };
@@ -364,16 +365,6 @@ fn an_unsupported_input_is_refused_by_the_ledger() {
 	let who = acct(1);
 	let signer = Signer::Account;
 	let inputs = [
-		Input::Amend(Amend {
-			account: who,
-			market: 0,
-			order_nonce: 1,
-			price_ticks: 50,
-			qty_lots: 1,
-			nonce: 2,
-			expiry: u64::MAX,
-			signer,
-		}),
 		Input::PlaceStop(PlaceStop {
 			account: who,
 			market: 0,
