@@ -188,7 +188,7 @@ fn deposits_credit_available() {
 }
 
 #[test]
-fn frozen_ignores_active() {
+fn frozen_ends_only_with_a_new_epoch() {
 	let mut h = Harness::listed();
 	assert_eq!(h.ledger.epoch(), 0);
 	assert_eq!(h.ledger.mode(), EngineMode::Active);
@@ -197,10 +197,18 @@ fn frozen_ignores_active() {
 		(EngineMode::Active, EngineMode::Active),
 		(EngineMode::Frozen, EngineMode::Frozen),
 		(EngineMode::Active, EngineMode::Frozen),
+		(EngineMode::Draining, EngineMode::Frozen),
+		(EngineMode::Active, EngineMode::Frozen),
+		(EngineMode::Frozen, EngineMode::Frozen),
 	] {
 		h.apply(Input::ModeChanged { mode });
 		assert_eq!(h.ledger.mode(), after);
 	}
+	h.apply(Input::Unfrozen {
+		epoch: 1,
+		ledger: vec![],
+	});
+	assert_eq!(h.ledger.mode(), EngineMode::Active);
 }
 
 #[test]

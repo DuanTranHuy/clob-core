@@ -441,7 +441,8 @@ impl World {
 				};
 				return self.announced(Input::MarketUpdated { id: market, config });
 			}
-			Op::Mode(EngineMode::Draining) if !self.skips.is_empty() => return vec![],
+			// 0.2.1 would leave the freeze, and the split stays in it.
+			Op::Mode(EngineMode::Draining) if self.model.is_frozen() => return vec![],
 			Op::Mode(mode) => return self.announced(Input::ModeChanged { mode }),
 			Op::Emergency { account, asset } => {
 				return self.announced(Input::EmergencyWithdrawn {

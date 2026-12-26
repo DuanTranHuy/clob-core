@@ -1,5 +1,5 @@
 //! The ledger and the matcher joined, against the published engine 0.2.1. Any difference
-//! outside the one `common/ops.rs` excludes, the one `same_answer` accepts, and the one
+//! outside those `common/ops.rs` excludes, the one `same_answer` accepts, and the one
 //! `common/skips.rs` bounds, which lasts from an emergency withdrawal to the next epoch, is a bug in
 //! the split.
 

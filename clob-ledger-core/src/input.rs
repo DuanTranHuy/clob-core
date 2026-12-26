@@ -111,7 +111,7 @@ pub enum Input {
 		/// Amount in the asset's base units.
 		amount: u128,
 	},
-	/// The exchange mode changed.
+	/// The exchange mode changed. Ignored while frozen: only `Unfrozen` ends that.
 	ModeChanged {
 		/// The new mode.
 		mode: EngineMode,
@@ -155,8 +155,8 @@ pub enum Input {
 	/// While frozen, an account withdrew its whole on-chain balance of an asset directly. Its
 	/// free balance of the asset is then zero. Its orders and stops stay, and cancelling one
 	/// makes what it held free again. That money is not there any more, which is safe only
-	/// because the chain settles nothing while frozen and leaves `Frozen` only through
-	/// `Unfrozen`, whose `ledger` replaces every balance.
+	/// because the chain settles nothing while frozen, and because only `Unfrozen` ends the
+	/// freeze, whose `ledger` replaces every balance.
 	EmergencyWithdrawn {
 		/// The withdrawing account.
 		who: AccountId,

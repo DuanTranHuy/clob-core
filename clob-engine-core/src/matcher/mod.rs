@@ -82,7 +82,7 @@ pub enum MatcherInput {
 		/// Its new trading rules.
 		config: MarketConfig,
 	},
-	/// The chain changed the exchange mode.
+	/// The chain changed the exchange mode. Ignored while frozen: only `Unfrozen` ends that.
 	ModeChanged {
 		/// The new mode.
 		mode: EngineMode,

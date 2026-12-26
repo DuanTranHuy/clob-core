@@ -146,13 +146,13 @@ impl Ledger {
 		Ok(())
 	}
 
-	/// Tracks the pallet's mode. Once frozen, only `Unfrozen` (which resets the epoch)
-	/// makes the ledger active again, so the pallet's `ModeChanged { Active }` that
-	/// precedes `Unfrozen` in the same block is ignored.
+	/// Tracks the pallet's mode. Once frozen, only `Unfrozen` (which resets the epoch) ends it
+	/// and every mode change is ignored, such as the pallet's `ModeChanged { Active }` that
+	/// precedes `Unfrozen` in the same block. Otherwise orders could trade money that an
+	/// emergency withdrawal already took off the chain.
 	pub(super) fn mode_changed(&mut self, mode: EngineMode) {
-		if self.mode == EngineMode::Frozen && mode == EngineMode::Active {
-			return;
+		if self.mode != EngineMode::Frozen {
+			self.mode = mode;
 		}
-		self.mode = mode;
 	}
 }

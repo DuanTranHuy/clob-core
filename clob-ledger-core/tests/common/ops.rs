@@ -9,10 +9,12 @@
 //! design, so it is excluded here.
 //!
 //! While frozen, any account but [`FULL`] may take an emergency withdrawal. What that lets differ,
-//! and for how long, is in `skips.rs`. Until the next epoch `world.rs` leaves out two things that
-//! would make the difference last: a mode change to `Draining`, from where trading could start
-//! again without a new epoch (the chain never does that), and records that name a withdraw request
-//! that only one side may have paid.
+//! and for how long, is in `skips.rs`. Until the next epoch `world.rs` leaves out records that name
+//! a withdraw request that only one side may have paid.
+//!
+//! While frozen, `world.rs` also leaves out a mode change to `Draining`. 0.2.1 leaves the freeze
+//! with it, and could then trade again without a new epoch. The split stays frozen until
+//! `Unfrozen`, by design. The chain never sends that change.
 //!
 //! `RunTriggeredStop` records come from [`Timed::turn`], as a sequencer sends them, and from
 //! [`Op::Run`], which does not look whether there is anything to run.

@@ -74,6 +74,10 @@ impl Oracle {
 			.collect()
 	}
 
+	pub fn is_frozen(&self) -> bool {
+		self.engine.mode() == v02::EngineMode::Frozen
+	}
+
 	pub fn epoch(&self) -> Epoch {
 		self.engine.epoch()
 	}

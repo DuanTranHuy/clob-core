@@ -83,10 +83,15 @@ fn frozen_waits_for_unfrozen() {
 		(EngineMode::Active, EngineMode::Active),
 		(EngineMode::Frozen, EngineMode::Frozen),
 		(EngineMode::Active, EngineMode::Frozen),
+		(EngineMode::Draining, EngineMode::Frozen),
+		(EngineMode::Active, EngineMode::Frozen),
+		(EngineMode::Frozen, EngineMode::Frozen),
 	] {
 		h.apply(MatcherInput::ModeChanged { mode: sent });
 		assert_eq!(h.matcher.mode, expected);
 	}
+	h.apply(MatcherInput::Unfrozen { epoch: 1 });
+	assert_eq!(h.matcher.mode, EngineMode::Active);
 }
 
 #[test]

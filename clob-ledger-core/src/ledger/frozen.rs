@@ -9,9 +9,9 @@ impl Ledger {
 	/// The pallet paid out the account's whole `Ledger` balance of `asset`, whatever the free
 	/// balance here says. What orders and stops hold stays with the matcher; it cannot trade, but
 	/// a cancel, which works in every mode, makes it free again, and a withdraw request may then
-	/// be answered with money the chain no longer has. That is safe on two conditions, which the
-	/// pallet keeps: it settles nothing while frozen, so no such answer is ever paid, and it
-	/// leaves `Frozen` only through `Unfrozen`, which drops those balances and payouts.
+	/// be answered with money the chain no longer has. That is safe for two reasons: the pallet
+	/// settles nothing while frozen, so no such answer is ever paid, and only `Unfrozen` ends the
+	/// freeze here (see `mode_changed`), which drops those balances and payouts.
 	pub(super) fn emergency_withdrawn(
 		&mut self,
 		who: &AccountId,

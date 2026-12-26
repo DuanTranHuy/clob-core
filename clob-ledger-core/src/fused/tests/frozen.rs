@@ -154,6 +154,28 @@ fn what_a_cancel_frees_after_an_emergency_withdrawal_ends_with_the_epoch() {
 	assert_eq!(h.fused.ledger().payout(9), None);
 }
 
+/// After an emergency withdrawal the chain no longer has the money that the account's order
+/// holds. No mode change may let the order trade.
+#[test]
+fn an_order_whose_money_left_never_trades() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 500);
+	h.deposit(acct(2), BASE, 100);
+	let old = h.next_seq();
+	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
+	h.freeze();
+	h.apply(emergency(1, QUOTE));
+	for mode in [EngineMode::Draining, EngineMode::Active] {
+		h.apply(Input::ModeChanged { mode });
+		assert_eq!(h.fused.ledger().mode(), EngineMode::Frozen);
+		assert_eq!(h.fused.matcher().mode(), EngineMode::Frozen);
+	}
+	let outputs = h.place(limit(acct(2), Side::Sell, 50, 1, 1));
+	assert_eq!(reject_reason(&outputs), Some(RejectReason::NotActive));
+	assert_eq!(h.open_ids(), [old]);
+	assert_eq!(h.has(2, BASE), (100, 0));
+}
+
 #[test]
 fn orders_are_not_active_while_frozen() {
 	let mut h = Harness::listed();

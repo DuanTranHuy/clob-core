@@ -84,12 +84,12 @@ impl Matcher {
 		Ok(Vec::new())
 	}
 
-	/// Tracks the exchange mode. Once frozen, only a new epoch makes the matcher active
-	/// again, so the `Active` that the chain reports just before it is ignored.
+	/// Tracks the exchange mode. Once frozen, only a new epoch ends it and every mode change is
+	/// ignored, such as the `Active` that the chain reports just before the epoch. Otherwise
+	/// orders could trade money that an emergency withdrawal already took off the chain.
 	pub(super) fn mode_changed(&mut self, mode: EngineMode) {
-		if self.mode == EngineMode::Frozen && mode == EngineMode::Active {
-			return;
+		if self.mode != EngineMode::Frozen {
+			self.mode = mode;
 		}
-		self.mode = mode;
 	}
 }
