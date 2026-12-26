@@ -26,6 +26,14 @@ To settle on the chain, give every applied record and its outputs to `observe`, 
 
 ## Usage
 
+`examples/first_trade.rs` opens a market and makes a trade with both halves:
+
+```sh
+cargo run -p clob-ledger-core --example first_trade
+```
+
+The ledger alone:
+
 ```rust
 use clob_engine_core::AccountId;
 use clob_ledger_core::{Input, Ledger, LedgerError, Record};

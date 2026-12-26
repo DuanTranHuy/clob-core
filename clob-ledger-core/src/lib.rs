@@ -12,10 +12,41 @@
 //!
 //! [`Fused`] joins a ledger and a matcher in one process, on one journal.
 //!
+//! # Running it in a service
+//!
+//! Storage, the network, and signatures are the caller's job. For a [`Fused`] exchange:
+//!
+//! 1. Check every input; the ledger trusts what it is given. Verify users' signatures, and send
+//!    a deposit only once the money has really arrived. Refuse signed inputs from accounts that
+//!    [`Ledger::has_account`] does not know.
+//! 2. Put all inputs in one order. `seq` goes up by one and `timestamp` never goes back.
+//! 3. Save the record and sync it to disk, then call [`Fused::apply`], then answer the user.
+//! 4. While [`Fused::has_triggered`] is true and [`Ledger::mode`] is `Active`, add
+//!    [`Input::RunTriggeredStop`] records. Let other records in between.
+//!
+//! # Nonces
+//!
+//! Every signed input but [`Input::CancelOrder`] carries a nonce: a number that works once per
+//! account, so nobody can send the same request again. The simplest choice is the time in
+//! milliseconds, or one more than the last nonce if that is higher.
+//!
+//! - The ledger remembers an account's 256 highest nonces and refuses anything below them.
+//!   Random numbers do not work.
+//! - A nonce may be up to a day ahead of the record's `timestamp`, or an hour if a trading key
+//!   signed it.
+//! - A trading key ([`Input::ApproveAgent`]) shares its owner's nonces. If it is stolen and uses
+//!   up the next hour, the owner signs the [`Input::RevokeAgent`] with a nonce two hours ahead,
+//!   where no trading key can reach.
+//!
 //! # Restarting
 //!
 //! Load a snapshot with [`decode_fused_snapshot`], or [`decode_ledger_snapshot`] for a ledger
 //! alone, with the same configuration as before, and apply every saved record after its `seq`.
+//!
+//! To read a chain again from the right place, use [`Ledger::chain_cursor`]. With no cursor,
+//! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
+//! Otherwise go back to its block and skip the first `seen` inputs, with no new
+//! [`Input::ChainBlock`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

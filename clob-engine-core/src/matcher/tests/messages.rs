@@ -1,7 +1,7 @@
 //! What a message does to the matcher's money, legs, and watermarks.
 
 use super::*;
-use crate::{input::EngineMode, BalanceError, CancelReason, RejectReason};
+use crate::{BalanceError, CancelReason, EngineMode, RejectReason};
 use proptest::prelude::*;
 
 fn place(h: &mut Harness, order: PlaceOrder) -> Applied {

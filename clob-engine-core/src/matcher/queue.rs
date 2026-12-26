@@ -12,7 +12,7 @@ use scale_codec::{Compact, Decode, Encode, Error, Input, Output};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct TriggeredQueue {
+pub(super) struct TriggeredQueue {
 	by_position: BTreeMap<u64, OrderId>,
 	position_of: BTreeMap<OrderId, u64>,
 	/// The position the next stop gets: above every one in use.
@@ -21,7 +21,7 @@ pub(crate) struct TriggeredQueue {
 
 impl TriggeredQueue {
 	/// Adds `id` at the back. A stop already queued keeps its place.
-	pub(crate) fn push_back(&mut self, id: OrderId) {
+	pub(super) fn push_back(&mut self, id: OrderId) {
 		if self.position_of.contains_key(&id) {
 			return;
 		}
@@ -31,15 +31,8 @@ impl TriggeredQueue {
 		self.next = self.next.saturating_add(1);
 	}
 
-	pub(crate) fn pop_front(&mut self) -> Option<OrderId> {
-		let (_, id) = self.by_position.pop_first()?;
-		self.position_of.remove(&id);
-		self.rewind();
-		Some(id)
-	}
-
 	/// Takes `id` out, wherever it waits. Returns whether it was queued.
-	pub(crate) fn remove(&mut self, id: OrderId) -> bool {
+	pub(super) fn remove(&mut self, id: OrderId) -> bool {
 		let Some(position) = self.position_of.remove(&id) else {
 			return false;
 		};
@@ -48,30 +41,30 @@ impl TriggeredQueue {
 		true
 	}
 
-	pub(crate) fn extend(&mut self, ids: impl IntoIterator<Item = OrderId>) {
+	pub(super) fn extend(&mut self, ids: impl IntoIterator<Item = OrderId>) {
 		for id in ids {
 			self.push_back(id);
 		}
 	}
 
-	pub(crate) fn contains(&self, id: OrderId) -> bool {
+	pub(super) fn contains(&self, id: OrderId) -> bool {
 		self.position_of.contains_key(&id)
 	}
 
 	/// The queued ids, front first.
-	pub(crate) fn iter(&self) -> impl Iterator<Item = &OrderId> {
+	pub(super) fn iter(&self) -> impl Iterator<Item = &OrderId> {
 		self.by_position.values()
 	}
 
-	pub(crate) fn len(&self) -> usize {
+	pub(super) fn len(&self) -> usize {
 		self.by_position.len()
 	}
 
-	pub(crate) fn is_empty(&self) -> bool {
+	pub(super) fn is_empty(&self) -> bool {
 		self.by_position.is_empty()
 	}
 
-	pub(crate) fn clear(&mut self) {
+	pub(super) fn clear(&mut self) {
 		self.by_position.clear();
 		self.position_of.clear();
 		self.next = 0;
@@ -159,7 +152,12 @@ mod tests {
 						}
 						queue.push_back(id);
 					}
-					Op::Pop => prop_assert_eq!(queue.pop_front(), model.pop_front()),
+					Op::Pop => {
+						// How the matcher takes the stop it runs.
+						let front = queue.iter().next().copied();
+						prop_assert_eq!(front, model.pop_front());
+						prop_assert!(front.is_none_or(|id| queue.remove(id)));
+					}
 					Op::Remove(id) => {
 						let was = model.contains(&id);
 						model.retain(|queued| *queued != id);

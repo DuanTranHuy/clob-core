@@ -2,15 +2,12 @@
 
 use super::{Matcher, MatcherError};
 use crate::{
-	base_units, crosses,
-	engine::Taker,
-	fee,
-	input::EngineMode,
+	base_units, crosses, fee,
 	lock::{lock_of, order_funds, order_is_well_formed, OrderFunds},
-	quote_units, AccountId, Book, CancelReason, Fill, Funds, Market, Order, OrderId, OrderKind,
-	Output, PlaceOrder, RejectReason, Side, TimeInForce,
+	quote_units, AccountId, Book, CancelReason, EngineMode, Fill, Funds, Market, Order, OrderId,
+	OrderKind, Output, PlaceOrder, RejectReason, Side, TimeInForce,
 };
-use clob_primitives::{AssetKind, MarketConfig, MarketId};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 
 /// Whether the unfilled rest of an order goes on the book. IOC, FOK, and market orders never
 /// rest, and neither does a limit order whose match loop stopped at the fill limit. A FOK is
@@ -40,6 +37,22 @@ pub(super) struct Accepted {
 	/// (highest buy price, lowest sell price) as of the order's arrival; `None` is no limit.
 	/// Market orders stop matching at it.
 	pub(super) band: (Option<u64>, Option<u64>),
+}
+
+/// The incoming side of the match loop: a new order, a stop that runs, or a resting order that
+/// an amend sends through matching again under its old id and nonce.
+pub(super) struct Taker {
+	pub(super) id: OrderId,
+	pub(super) account: AccountId,
+	pub(super) market: MarketId,
+	pub(super) side: Side,
+	pub(super) kind: OrderKind,
+	pub(super) tif: TimeInForce,
+	pub(super) price_ticks: u64,
+	/// The nonce the order was placed with.
+	pub(super) nonce: u64,
+	/// The seq of the record being applied: where the rest queues if it rests.
+	pub(super) priority: Seq,
 }
 
 fn rejected(order: &PlaceOrder, reason: RejectReason) -> Vec<Output> {

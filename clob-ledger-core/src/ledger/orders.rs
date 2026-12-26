@@ -39,7 +39,7 @@ fn order_rejected(account: AccountId, nonce: u64, reason: RejectReason) -> Step 
 /// as if it saw the whole free balance. A lock that does not fit `u128` may be on the side the
 /// order is not on, so it is not refused here.
 ///
-/// One case is different: when the free balance plus the old lock exceeds `u128::MAX`, engine
+/// One case is different: when the free balance plus the old lock exceeds `u128::MAX`, release
 /// 0.2.1 answers `Overflow`, and here the amend may pass. The supply rule on
 /// [`Matcher`](clob_engine_core::Matcher), that an asset's whole supply fits `u128`, excludes it.
 pub(crate) fn amend_funds(

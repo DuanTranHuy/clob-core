@@ -290,8 +290,10 @@ fn a_version_7_snapshot_is_refused() {
 		other[8..12].copy_from_slice(&u32::to_le_bytes(version));
 		assert_eq!(decode(&other), Err("unknown version"), "{version}");
 	}
-	let real = clob_engine_core::encode_snapshot(&clob_engine_core::Engine::default());
-	assert_eq!(decode(&real), Err("unknown version"));
+	// The header release 0.2.1 writes: the same magic, then version 7.
+	let mut old = b"CLOBSNAP\x07\x00\x00\x00".to_vec();
+	old.resize(good.len(), 0);
+	assert_eq!(decode(&old), Err("unknown version"));
 }
 
 #[test]

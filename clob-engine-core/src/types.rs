@@ -10,7 +10,7 @@ pub struct AccountId(
 	pub [u8; 20],
 );
 
-/// Engine-assigned order id: the `seq` of the journal record that placed the order.
+/// Order id: the `seq` of the journal record that placed the order.
 pub type OrderId = u64;
 
 /// Milliseconds since the Unix epoch, carried in each journal record. The core never

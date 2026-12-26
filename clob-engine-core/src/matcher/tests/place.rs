@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Balance, CancelReason, Fill, RejectReason, MAX_FILLS_PER_ORDER};
+use crate::{CancelReason, Fill, RejectReason, MAX_FILLS_PER_ORDER};
 
 fn reason(outputs: &[Output]) -> RejectReason {
 	match outputs {

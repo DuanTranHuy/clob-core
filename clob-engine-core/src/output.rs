@@ -1,7 +1,7 @@
 //! What the core emits for each record, in order. Consumers: user acks and market data,
 //! and the batch builder (fills and withdraw answers).
 
-use crate::{input::CancelTarget, AccountId, AgentId, OrderId, Side, Stop, Timestamp};
+use crate::{AccountId, AgentId, CancelTarget, OrderId, Side, Stop, Timestamp};
 use clob_primitives::{AssetKind, Epoch, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
 
@@ -64,7 +64,7 @@ pub enum CancelReason {
 	User,
 	/// IOC or market order: the rest does not rest.
 	Unfilled,
-	/// The order reached the engine's `FillCap` with more crossing liquidity left.
+	/// The order reached the matcher's `FillCap` with more crossing liquidity left.
 	FillLimit,
 	/// Cancelled to free funds for a withdraw request.
 	Withdraw,

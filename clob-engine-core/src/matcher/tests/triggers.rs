@@ -6,7 +6,7 @@ use super::{
 	stops::{placed, stop},
 	*,
 };
-use crate::{input::EngineMode, quote_units, CancelReason, OrderId, RejectReason, StopKind};
+use crate::{quote_units, CancelReason, EngineMode, OrderId, RejectReason, StopKind};
 
 /// Account 2 rests a sell of one lot at `price` and account 3 buys it: one fill at `price`.
 fn trade(h: &mut Harness, price: u64) {

@@ -1,6 +1,7 @@
 //! The money of the matcher: what open orders lock, and the fees that wait to be paid.
 
-use crate::{AccountId, BalanceError, Balances, Funds, Return};
+use super::balances::Balances;
+use crate::{AccountId, BalanceError, Funds, Return};
 use clob_primitives::AssetKind;
 use scale_codec::{Decode, Encode, Error, Input};
 use std::collections::{BTreeMap, BTreeSet};

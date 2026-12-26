@@ -1,7 +1,35 @@
 //! The order index: the books plus lookups by id, by account, and by nonce.
 
 use super::{Matcher, MatcherError};
-use crate::{Order, OrderId};
+use crate::{AccountId, OrderId, Side, TimeInForce};
+use clob_primitives::{MarketId, Seq};
+use scale_codec::{Decode, Encode};
+
+/// A resting order. Its locked funds are always `lock_of(config, side, price_ticks,
+/// remaining_lots)`. An amend may change `price_ticks`, `remaining_lots`, and `priority`;
+/// nothing else changes while it rests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Order {
+	/// The seq of the record that placed it.
+	pub id: OrderId,
+	/// The account that owns it.
+	pub account: AccountId,
+	/// The market it rests in.
+	pub market: MarketId,
+	/// Its side.
+	pub side: Side,
+	/// Its limit price in ticks.
+	pub price_ticks: u64,
+	/// The unfilled quantity in lots.
+	pub remaining_lots: u64,
+	/// The signed nonce it was placed with.
+	pub nonce: u64,
+	/// Its place in the queue at its price: the seq of the record that placed it, or of the
+	/// last amend that sent it to the back.
+	pub priority: Seq,
+	/// GTC or post-only, as placed; no other order rests. An amend checks it.
+	pub tif: TimeInForce,
+}
 
 impl Matcher {
 	/// Puts an order on its book and in every index. Its funds must already be locked.

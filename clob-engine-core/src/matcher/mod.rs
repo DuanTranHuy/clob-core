@@ -2,9 +2,12 @@
 //! no accounts, nonces, or signers. `Matcher::apply` takes records in `seq` order and returns
 //! what happened. It never does I/O and never reads a clock.
 
+mod actions;
 mod amend;
+mod balances;
 mod cancel;
 mod fees;
+mod fill_cap;
 mod frozen;
 mod legs;
 mod markets;
@@ -12,6 +15,7 @@ mod open_counts;
 mod orders;
 mod place;
 mod pool;
+mod queue;
 mod release;
 mod snapshot;
 mod stops;
@@ -19,19 +23,26 @@ mod stops;
 mod tests;
 mod triggered;
 
+pub use actions::{Amend, CancelAll, CancelOrder, CancelTarget, PlaceOrder, PlaceStop};
+pub use balances::BalanceError;
+pub use fees::FeeInterval;
+pub use fill_cap::{FillCap, MAX_FILLS_PER_ORDER};
+pub use markets::{EngineMode, Market};
+pub use orders::Order;
+pub use snapshot::{
+	decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+};
+pub use stops::Stop;
+
 use crate::{
-	engine::{OpenCounts, TriggeredQueue},
-	hash::keccak256,
-	input::EngineMode,
-	AccountId, BalanceError, FillCap, GroupId, Market, Message, Order, OrderId, Output, Return,
-	Side, Source, Stop, Timestamp,
+	hash::keccak256, AccountId, GroupId, Message, OrderId, Output, Return, Side, Source, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq};
-pub use fees::FeeInterval;
 use legs::LegTally;
+use open_counts::OpenCounts;
 use pool::Pool;
+use queue::TriggeredQueue;
 use scale_codec::{Decode, Encode};
-pub use snapshot::{decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_VERSION};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One record of a matcher's journal.

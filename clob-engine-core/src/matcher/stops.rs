@@ -5,9 +5,38 @@
 use super::{Matcher, MatcherError};
 use crate::{
 	lock::{locked_asset, stop_is_well_formed, stop_lock},
-	CancelReason, OrderId, Output, PlaceStop, RejectReason, Side, Stop,
+	AccountId, CancelReason, OrderId, Output, PlaceStop, RejectReason, Side, StopKind,
 };
 use clob_primitives::{AssetKind, MarketId};
+use scale_codec::{Decode, Encode};
+
+/// A stop order that has not run yet: pending, or triggered and queued. `locked` never
+/// changes while it waits, and is in the market's quote for a buy and its base for a sell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Stop {
+	/// From the same sequence as order ids: the seq of the record that placed it.
+	pub id: OrderId,
+	/// The account that placed it.
+	pub account: AccountId,
+	/// The market it trades in.
+	pub market: MarketId,
+	/// The side of the order it becomes.
+	pub side: Side,
+	/// What it becomes when it triggers.
+	pub kind: StopKind,
+	/// The trade price, in ticks, that triggers it.
+	pub trigger_ticks: u64,
+	/// The limit price of a stop-limit; 0 for a stop-market.
+	pub price_ticks: u64,
+	/// Quantity in lots.
+	pub qty_lots: u64,
+	/// The signed nonce of the `PlaceStop`.
+	pub nonce: u64,
+	/// A sell locks `qty_lots` of base. A stop-limit buy locks quote for `qty_lots` at
+	/// `price_ticks`, as a limit buy does. A stop-market buy locks quote for `qty_lots` at the
+	/// highest buy price the band allows around `trigger_ticks`.
+	pub locked: u128,
+}
 
 impl Matcher {
 	/// Places `stop` as stop `id`, paid by the funds that came with it, which the pool already

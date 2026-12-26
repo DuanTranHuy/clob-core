@@ -144,7 +144,7 @@ fn cancel_all_includes_pending_stops() {
 /// Cancelling is allowed in every mode, so a waiting stop never traps its funds.
 #[test]
 fn a_stop_can_be_cancelled_in_every_mode() {
-	use crate::input::EngineMode;
+	use crate::EngineMode;
 	for mode in [EngineMode::Draining, EngineMode::Frozen] {
 		let mut h = funded();
 		let id = placed(

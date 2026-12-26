@@ -5,7 +5,7 @@ use super::{
 	amend::{amend, base, funded, placed, quote, reject_reason, resting},
 	*,
 };
-use crate::{input::EngineMode, BalanceError, RejectReason};
+use crate::{BalanceError, EngineMode, RejectReason};
 
 #[test]
 fn amend_sweeps_the_unused_asset_back() {

@@ -5,7 +5,7 @@ use super::{
 	triggers::{queue, queue_of},
 	*,
 };
-use crate::{input::EngineMode, CancelReason, OrderId, StopKind};
+use crate::{CancelReason, EngineMode, OrderId, StopKind};
 
 const WITHDRAWAL: u64 = 9;
 const RELEASED: Return = Return::Released {

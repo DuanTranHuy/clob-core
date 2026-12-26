@@ -1,8 +1,33 @@
 //! Markets and the exchange mode, as the chain reports them.
 
 use super::{Matcher, MatcherError};
-use crate::{input::EngineMode, Book, Market, Output, RejectReason};
+use crate::{Book, Output, RejectReason};
 use clob_primitives::{MarketConfig, MarketId};
+use scale_codec::{Decode, Encode};
+
+/// The on-chain pallet's `Mode` without the draining deadline, which does not matter here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub enum EngineMode {
+	/// Normal trading: orders are accepted and matched.
+	#[default]
+	Active,
+	/// Winding down before a freeze: no new orders; cancels and withdrawals still work.
+	Draining,
+	/// Halted until `Unfrozen`: no trading; accounts exit through emergency withdrawals.
+	Frozen,
+}
+
+/// A listed market.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Market {
+	/// The market's trading rules.
+	pub config: MarketConfig,
+	/// `initial_price_ticks` from `MarketCreated` until the first trade, then the price of
+	/// the last trade.
+	pub reference_price_ticks: u64,
+	/// The resting orders.
+	pub book: Book,
+}
 
 impl Matcher {
 	/// Lists a market with an empty book.

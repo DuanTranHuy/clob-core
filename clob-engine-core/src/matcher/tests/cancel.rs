@@ -1,7 +1,7 @@
 //! `Message::Cancel` and `Message::CancelAll`.
 
 use super::*;
-use crate::{input::EngineMode, CancelReason};
+use crate::{CancelReason, EngineMode};
 
 const OTHER_BASE: AssetKind = AssetKind::Asset(2);
 

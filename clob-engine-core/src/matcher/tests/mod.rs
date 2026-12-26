@@ -22,11 +22,14 @@ mod stops_lifecycle;
 mod stp;
 mod triggers;
 
-use super::{pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
+use super::{
+	balances::Balance, pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput,
+	MatcherRecord,
+};
 use crate::{
 	lock::{lock_of, order_funds, stop_lock, OrderFunds},
-	AccountId, Amend, Balance, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind,
-	Output, PlaceOrder, PlaceStop, Return, Side, Signer, Source, TimeInForce, Timestamp,
+	AccountId, Amend, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind, Output,
+	PlaceOrder, PlaceStop, Return, Side, Signer, Source, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::BTreeMap;
@@ -350,7 +353,7 @@ impl Harness {
 		self.matcher.held(&who, asset)
 	}
 
-	/// Free and held together, as the engine would show the balance.
+	/// Free and held together.
 	fn balance(&self, who: AccountId, asset: AssetKind) -> Balance {
 		Balance {
 			available: self.free(who, asset),

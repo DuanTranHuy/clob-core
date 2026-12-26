@@ -1,11 +1,12 @@
-//! Scale probe: throughput, allocations, and memory of the core on books of several sizes.
+//! Scale probe: throughput, allocations, and memory of a fused exchange on books of several sizes.
 //! Not a benchmark claim; a quick way to see where the time and the bytes go. Run:
-//! `cargo run --release -p clob-engine-core --example scale_probe`.
+//! `cargo run --release -p clob-ledger-core --example scale_probe`.
 
 use clob_engine_core::{
-	encode_snapshot, AccountId, CancelOrder, CancelTarget, Engine, Input, OrderKind, Output,
-	PlaceOrder, Record, Side, Signer, TimeInForce,
+	AccountId, CancelOrder, CancelTarget, FeeInterval, FillCap, OrderKind, Output, PlaceOrder,
+	Side, Signer, TimeInForce,
 };
+use clob_ledger_core::{encode_fused_snapshot, Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use std::{
 	alloc::{GlobalAlloc, Layout, System},
@@ -56,8 +57,8 @@ struct Scenario {
 	cancel_pct: u64,
 }
 
-fn setup(accounts: u32) -> (Engine, u64) {
-	let mut engine = Engine::default();
+fn setup(accounts: u32) -> (Fused, u64) {
+	let mut exchange = Fused::new(FillCap::default(), FeeInterval::default(), 20);
 	let config = MarketConfig {
 		band_up_bps: 0,
 		band_down_bps: 0,
@@ -99,7 +100,7 @@ fn setup(accounts: u32) -> (Engine, u64) {
 	let mut seq = 0;
 	for input in inputs {
 		seq += 1;
-		engine
+		exchange
 			.apply(&Record {
 				seq,
 				timestamp: seq,
@@ -107,11 +108,11 @@ fn setup(accounts: u32) -> (Engine, u64) {
 			})
 			.expect("setup applies");
 	}
-	(engine, seq)
+	(exchange, seq)
 }
 
 fn run(scenario: &Scenario) {
-	let (mut engine, first) = setup(scenario.accounts);
+	let (mut exchange, first) = setup(scenario.accounts);
 	let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
 	let mut next = || {
 		x ^= x << 13;
@@ -165,7 +166,7 @@ fn run(scenario: &Scenario) {
 	for (i, record) in records.iter().enumerate() {
 		// Timing every record would cost more than the record; sample one in 64.
 		let t = (i % 64 == 0).then(Instant::now);
-		let outputs = engine.apply(record).expect("record applies");
+		let outputs = exchange.apply(record).expect("record applies");
 		if let Some(t) = t {
 			worst_ns = worst_ns.max(t.elapsed().as_nanos());
 		}
@@ -178,18 +179,18 @@ fn run(scenario: &Scenario) {
 	let elapsed = started.elapsed();
 	let allocs = ALLOCS.load(Ordering::Relaxed) - allocs_before;
 	let live = LIVE.load(Ordering::Relaxed).saturating_sub(live_before);
-	let resting = engine.open_orders().count() as u64;
+	let resting = exchange.matcher().open_orders().count() as u64;
 
 	let t = Instant::now();
-	let snapshot = encode_snapshot(&engine);
+	let snapshot = encode_fused_snapshot(&exchange);
 	let snapshot_ms = t.elapsed().as_millis();
 	let t = Instant::now();
-	let copy = black_box(engine.clone());
+	let copy = black_box(exchange.clone());
 	let clone_ms = t.elapsed().as_millis();
 	drop(copy);
 
 	// The first bytes of the state hash: two builds that print the same one matched the same.
-	let state: String = engine
+	let state: String = exchange
 		.state_hash()
 		.iter()
 		.take(8)

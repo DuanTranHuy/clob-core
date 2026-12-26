@@ -3,12 +3,10 @@
 //! it through the match loop again as a taker, under its old id and nonce.
 
 use super::{
-	place::{crosses_book, within_band, Accepted, Funding},
+	place::{crosses_book, within_band, Accepted, Funding, Taker},
 	Matcher, MatcherError,
 };
-use crate::{
-	engine::Taker, lock::lock_of, Amend, Funds, Order, OrderKind, Output, RejectReason, TimeInForce,
-};
+use crate::{lock::lock_of, Amend, Funds, Order, OrderKind, Output, RejectReason, TimeInForce};
 use clob_primitives::{AssetKind, Seq};
 
 /// What an amend that passed every check does.

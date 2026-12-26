@@ -1,5 +1,5 @@
-//! Per-account, per-asset balances as the engine sees them: the settled `Ledger` plus every
-//! acknowledged but unsettled change. `locked` backs resting orders; `available` is the rest.
+//! Per-account, per-asset balances inside the matcher. `locked` backs open orders and stops;
+//! `available` is what the current record may still spend or send back.
 
 use crate::AccountId;
 use clob_primitives::AssetKind;
@@ -8,25 +8,20 @@ use std::collections::{btree_map::Entry, BTreeMap};
 
 /// One account's balance of one asset, in the asset's smallest units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct Balance {
-	/// Free to trade or withdraw.
-	pub available: u128,
-	/// Held by resting orders and pending stops.
-	pub locked: u128,
+pub(super) struct Balance {
+	/// Not locked.
+	pub(super) available: u128,
+	/// Held by open orders and stops.
+	pub(super) locked: u128,
 }
 
 impl Balance {
-	/// `available + locked`. `None` on overflow.
-	pub fn total(&self) -> Option<u128> {
-		self.available.checked_add(self.locked)
-	}
-
 	fn is_zero(&self) -> bool {
 		self.available == 0 && self.locked == 0
 	}
 }
 
-/// A balance change the state cannot take. Inside `Engine::apply` it is a `CoreError`.
+/// A balance change the state cannot take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BalanceError {
 	/// A debit or lock exceeds the available balance.
@@ -43,43 +38,26 @@ pub enum BalanceError {
 /// All balances, keyed by `(account, asset)`. Zero balances are not stored, so equal
 /// balances always encode (and hash) the same.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct Balances {
+pub(super) struct Balances {
 	entries: BTreeMap<(AccountId, AssetKind), Balance>,
 }
 
 impl Balances {
 	/// The balance of `account` in `asset`; zero if none is stored.
-	pub fn get(&self, account: &AccountId, asset: AssetKind) -> Balance {
+	pub(super) fn get(&self, account: &AccountId, asset: AssetKind) -> Balance {
 		self.entries
 			.get(&(*account, asset))
 			.copied()
 			.unwrap_or_default()
 	}
 
-	/// Whether `account` holds a non-zero balance of any asset.
-	pub(crate) fn holds_any(&self, account: &AccountId) -> bool {
-		// `Native` sorts first, so an account's first entry is at or after it.
-		self.entries
-			.range((*account, AssetKind::Native)..)
-			.next()
-			.is_some_and(|((owner, _), _)| owner == account)
-	}
-
 	/// Every non-zero balance, sorted by `(account, asset)`.
-	pub fn iter(&self) -> impl Iterator<Item = (&(AccountId, AssetKind), &Balance)> {
+	pub(super) fn iter(&self) -> impl Iterator<Item = (&(AccountId, AssetKind), &Balance)> {
 		self.entries.iter()
 	}
 
-	/// Sum of `available + locked` over all accounts for `asset`. `None` on overflow.
-	pub fn total_of(&self, asset: AssetKind) -> Option<u128> {
-		self.entries
-			.iter()
-			.filter(|((_, a), _)| *a == asset)
-			.try_fold(0u128, |sum, (_, balance)| sum.checked_add(balance.total()?))
-	}
-
 	/// Adds `amount` to `available`.
-	pub(crate) fn credit(
+	pub(super) fn credit(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -100,7 +78,7 @@ impl Balances {
 	}
 
 	/// Removes `amount` from `available`.
-	pub(crate) fn debit(
+	pub(super) fn debit(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -121,7 +99,7 @@ impl Balances {
 	}
 
 	/// Moves `amount` from `available` to `locked`.
-	pub(crate) fn lock(
+	pub(super) fn lock(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -142,7 +120,7 @@ impl Balances {
 	}
 
 	/// Moves `amount` from `locked` back to `available`.
-	pub(crate) fn unlock(
+	pub(super) fn unlock(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -166,7 +144,7 @@ impl Balances {
 	}
 
 	/// Removes `amount` from `locked` (a resting order paid it out in a fill).
-	pub(crate) fn spend_locked(
+	pub(super) fn spend_locked(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -184,24 +162,6 @@ impl Balances {
 				..b
 			})
 		})
-	}
-
-	/// Replaces every balance with `available = amount` from a settled ledger.
-	pub(crate) fn reset_from(entries: &[(AccountId, AssetKind, u128)]) -> Self {
-		let entries = entries
-			.iter()
-			.filter(|(_, _, amount)| *amount > 0)
-			.map(|(account, asset, amount)| {
-				(
-					(*account, *asset),
-					Balance {
-						available: *amount,
-						locked: 0,
-					},
-				)
-			})
-			.collect();
-		Self { entries }
 	}
 
 	/// Applies `f` to one balance with a single walk of the map. A zero `amount` changes
@@ -295,30 +255,5 @@ mod tests {
 		b.credit(&acct(2), Native, 0).unwrap();
 		assert_eq!(b, Balances::default());
 		assert_eq!(b.iter().count(), 0);
-	}
-
-	#[test]
-	fn totals_per_asset() {
-		let mut b = Balances::default();
-		b.credit(&acct(1), Native, 10).unwrap();
-		b.credit(&acct(2), Native, 5).unwrap();
-		b.lock(&acct(2), Native, 5).unwrap();
-		b.credit(&acct(2), Asset(1), 7).unwrap();
-		assert_eq!(b.total_of(Native), Some(15));
-		assert_eq!(b.total_of(Asset(1)), Some(7));
-		assert_eq!(b.total_of(Asset(2)), Some(0));
-	}
-
-	#[test]
-	fn reset_from_ledger_drops_zeros() {
-		let b = Balances::reset_from(&[(acct(1), Native, 3), (acct(2), Native, 0)]);
-		assert_eq!(
-			b.get(&acct(1), Native),
-			Balance {
-				available: 3,
-				locked: 0
-			}
-		);
-		assert_eq!(b.iter().count(), 1);
 	}
 }

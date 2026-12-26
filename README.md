@@ -7,9 +7,14 @@
 The matching engine of a spot exchange, in Rust. You send it orders, deposits, and cancels.
 It keeps the order book and the balances, and tells you what traded.
 
+It has two halves. The ledger owns the accounts: free balances, nonces, and trading keys. The
+matcher owns the order books and the money that open orders lock. Run them together in one
+process, or build your own accounts around the matcher.
+
 | Crate | What it is |
 | --- | --- |
-| [`clob-engine-core`](clob-engine-core) | The engine. **Start here** for features and usage. |
+| [`clob-engine-core`](clob-engine-core) | The matcher. **Start here** for features and usage. |
+| [`clob-ledger-core`](clob-ledger-core) | The ledger, and both halves joined. Not released yet. |
 | [`clob-primitives`](clob-primitives) | Shared market, asset, and settlement batch types. |
 
 ## Try it
@@ -17,7 +22,7 @@ It keeps the order book and the balances, and tells you what traded.
 ```sh
 git clone https://github.com/DuanTranHuy/clob-core
 cd clob-core
-cargo run -p clob-engine-core --example first_trade
+cargo run -p clob-ledger-core --example first_trade
 ```
 
 ## Develop
@@ -26,7 +31,7 @@ cargo run -p clob-engine-core --example first_trade
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --release
-cargo bench -p clob-engine-core --bench matching
+cargo bench --workspace --bench matching
 ```
 
 ## License

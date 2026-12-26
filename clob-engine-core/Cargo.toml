@@ -1,7 +1,7 @@
 [package]
 name = "clob-engine-core"
 version = "0.3.0"
-description = "The matching engine of a spot exchange: order book, balances, and settlement."
+description = "The matcher of a spot exchange: order books, stop orders, and settlement batches."
 license = "Apache-2.0"
 authors = { workspace = true }
 edition = { workspace = true }

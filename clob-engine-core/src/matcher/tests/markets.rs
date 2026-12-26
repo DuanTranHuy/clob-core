@@ -1,5 +1,5 @@
 use super::*;
-use crate::input::EngineMode;
+use crate::EngineMode;
 
 #[test]
 fn market_created_sets_reference_price() {

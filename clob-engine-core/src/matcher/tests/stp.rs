@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-	BatchBuilder, BatchLimits, CancelReason, Fill, Input, Record, RejectReason, MAX_FILLS_PER_ORDER,
+	hash::leaf_hash, BatchBuilder, BatchLimits, CancelReason, Fill, RejectReason,
+	MAX_FILLS_PER_ORDER,
 };
 
 /// Market 0 (reference 50, band 10%, cap 2_000); accounts 1 and 2 hold plenty of both assets.
@@ -188,12 +189,9 @@ fn batch_builder_sees_no_delta_for_a_self_cancel() {
 	assert_eq!(self_cancels(&crossed).len(), 1);
 	for (offset, outputs) in [placed, crossed].iter().enumerate() {
 		let seq = builder.next_seq() + offset as u64;
-		let record = Record {
-			seq,
-			timestamp: 0,
-			input: Input::RunTriggeredStop,
-		};
-		builder.observe(&record, outputs).expect("observed");
+		builder
+			.observe_leaf(seq, leaf_hash(&[]), outputs)
+			.expect("observed");
 	}
 	let batches = builder
 		.build(BatchLimits {

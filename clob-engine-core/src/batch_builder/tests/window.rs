@@ -268,7 +268,7 @@ proptest! {
 }
 
 /// A measurement, not a check: one best block's build over a large backlog, the old way and
-/// the new. `cargo test --release -p clob-engine-core --lib window_cost -- --ignored --nocapture`
+/// the new. `cargo test --release -p clob-engine-core@0.3.0 --lib window_cost -- --ignored --nocapture`
 #[test]
 #[ignore = "prints timings"]
 fn window_cost_over_a_large_backlog() {

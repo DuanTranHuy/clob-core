@@ -3,12 +3,14 @@
 
 use super::Matcher;
 use crate::{
-	frame, lock::lock_of, snapshot::SNAPSHOT_MAGIC, AccountId, Book, FeeInterval, FillCap, OrderId,
-	Side, StopKind, TimeInForce,
+	frame, lock::lock_of, AccountId, Book, FeeInterval, FillCap, OrderId, Side, StopKind,
+	TimeInForce,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The first eight bytes of every encoded matcher snapshot.
+pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBSNAP";
 /// The version of the matcher snapshot format, which tracks the encoding of the matcher's state.
 /// Versions up to 7 held the engine of releases 0.1 and 0.2, accounts included. Bytes of any
 /// other version are refused, never skipped.

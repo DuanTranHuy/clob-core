@@ -4,11 +4,14 @@
 [![crates.io](https://img.shields.io/crates/v/clob-engine-core.svg)](https://crates.io/crates/clob-engine-core)
 [![Documentation](https://docs.rs/clob-engine-core/badge.svg)](https://docs.rs/clob-engine-core)
 
-This crate is the matching engine of a spot exchange. It keeps the order book and the
-balances: you send it orders, deposits, and cancels, and it tells you what traded.
+This crate is the matcher of a spot exchange. It keeps the order books and the stop orders, and
+holds the money that they lock. You send it orders with the money that pays for them. It tells
+you what traded, and gives back the money that no order needs.
 
 It does no I/O and reads no clock, so replaying the same records gives the same result. You bring
-the storage, the network, and the signature checks.
+the accounts, the storage, the network, and the signature checks. For the accounts there is
+[`clob-ledger-core`](https://github.com/DuanTranHuy/clob-core/tree/main/clob-ledger-core), which
+is not released yet.
 
 ## [Change log](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/CHANGELOG.md)
 
@@ -17,15 +20,14 @@ the storage, the network, and the signature checks.
 - **Orders:** limit, market, and stop orders. Good-till-cancelled, immediate-or-cancel,
   fill-or-kill, and post-only.
 - **Cancel and amend:** cancel one order or all of them, or change the price or amount.
-- **Balances:** deposits, withdrawals, and fees. An order locks the money it needs.
+- **Money:** an order brings the money it needs. What it does not lock or spend goes back in the
+  same record.
 - **Markets:** as many as you like, each with its own fees, price limits, and order limits.
-- **Safety:** no trading with yourself, no replayed orders, and an emergency freeze.
-- **Trading keys:** a user can let a second key trade for them, so the wallet does not have to sign
-  every order. It can never withdraw.
+- **Safety:** no trading with yourself, no message applied twice, and an emergency freeze.
 - **Recovery:** save a snapshot, or replay your records to get the same state back.
 - **Settlement:** adds up many trades into small batches for a blockchain.
-- **Speed:** about 1.38 million limit orders per second in the `matching` benchmark, on one core
-  of an Apple M2 Pro.
+- **Speed:** about 1 million limit orders per second in the `matching` benchmark, on one core
+  of an Apple M2 Pro. That is the matcher alone, without accounts.
 - No `unsafe` code, no threads, and no async.
 
 ## Usage
@@ -36,53 +38,59 @@ Add both crates to your project:
 cargo add clob-engine-core clob-primitives
 ```
 
-Then send the engine numbered records:
+Then send the matcher numbered records:
 
 ```rust
-use clob_engine_core::{CoreError, Engine, Input, Output, Record};
+use clob_engine_core::{Matcher, MatcherError, MatcherInput, MatcherRecord, Output, Return};
 
-fn send(engine: &mut Engine, input: Input, now_ms: u64) -> Result<(), CoreError> {
-    let record = Record { seq: engine.last_seq() + 1, timestamp: now_ms, input };
+fn send(
+    matcher: &mut Matcher,
+    input: MatcherInput,
+    now_ms: u64,
+) -> Result<Vec<Return>, MatcherError> {
+    let record = MatcherRecord { seq: matcher.last_seq() + 1, timestamp: now_ms, input };
+    let applied = matcher.apply(&record)?;
 
-    for output in engine.apply(&record)? {
+    for output in applied.outputs {
         match output {
             Output::Fill(fill) => println!("traded {} at {}", fill.qty_lots, fill.price_ticks),
             Output::OrderRejected { reason, .. } => println!("rejected: {reason:?}"),
             _ => {}
         }
     }
-    Ok(())
+    // Money to give back to its accounts.
+    Ok(applied.returns)
 }
 ```
 
-For a full program that opens a market and makes a trade, see
-[`examples/first_trade.rs`](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/examples/first_trade.rs):
+The [documentation](https://docs.rs/clob-engine-core) has an example that opens a market and makes
+a trade. For a full program with accounts, see
+[`first_trade.rs`](https://github.com/DuanTranHuy/clob-core/blob/main/clob-ledger-core/examples/first_trade.rs)
+in the repository:
 
 ```sh
-cargo run -p clob-engine-core --example first_trade
+cargo run -p clob-ledger-core --example first_trade
 ```
 
 ## What you can send
 
 | | Inputs |
 | --- | --- |
-| Trading | `PlaceOrder`, `PlaceStop`, `Amend`, `CancelOrder`, `CancelAll` |
-| Trading keys | `ApproveAgent`, `RevokeAgent` |
-| Money | `Deposited`, `WithdrawRequested`, `Withdrawn`, `WithdrawFailed` |
-| Running the exchange | `MarketCreated`, `MarketUpdated`, `TreasurySet`, `FeeAccountSet`, `ModeChanged`, `EmergencyWithdrawn`, `Unfrozen` |
-| Your own code | `RunTriggeredStop`, `ChainBlock`, `BatchSettled`, `WithdrawRejected` |
+| Messages from a ledger | `Place`, `PlaceStop`, `Amend`, `Cancel`, `CancelAll`, `ReleaseFor` |
+| Running the exchange | `MarketCreated`, `MarketUpdated`, `ModeChanged`, `FeeAccountSet`, `Unfrozen` |
+| Your own code | `RunTriggeredStop`, `Advance` |
 
-Each one is explained in the [documentation](https://docs.rs/clob-engine-core/latest/clob_engine_core/enum.Input.html).
+Each one is explained in the documentation, under
+[`Message`](https://docs.rs/clob-engine-core/latest/clob_engine_core/enum.Message.html) and
+[`MatcherInput`](https://docs.rs/clob-engine-core/latest/clob_engine_core/enum.MatcherInput.html).
 
 ## Before you use it for real money
 
-- **Check every input yourself.** The engine trusts what you give it. Verify each user's
-  signature, and only send a deposit once the money has really arrived.
-- **Turn away accounts that never deposited.** Ask `Engine::has_account` before you save a signed
-  request. Every new signer takes up to 2 KiB that is never freed.
-- **Use the time in milliseconds as the nonce,** the number that stops a request from being sent
-  twice. Random numbers do not work: a nonce can be at most a day ahead, or an hour for a trading
-  key.
+- **Check every order before you send it.** The matcher does not look at signatures, nonces, or
+  expiry times.
+- **Take the money off the account first.** The matcher believes that the money you attach is
+  there. `lock::order_funds` and `lock::stop_lock` say how much an order needs.
+- **Give every return back to its account,** also after a rejected order.
 - **Save each record to disk before you apply it,** and wait for the disk to confirm (`fsync`).
   Otherwise a crash can lose trades.
 - **Stop if `apply` returns an `Err`.** A rejected order is normal and is not an `Err`.

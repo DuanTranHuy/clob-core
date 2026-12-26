@@ -410,27 +410,8 @@ mod tests {
 		assert_eq!(indices, (0..=22).collect::<Vec<u8>>());
 	}
 
-	/// The engine's `Debug` text names every field, so equal text means equal fields in order.
-	#[test]
-	fn records_transcode_to_the_engine() {
-		for input in one_of_each() {
-			if matches!(input, Input::Returns(_)) {
-				continue;
-			}
-			let record = Record {
-				seq: 8,
-				timestamp: 9,
-				input,
-			};
-			let bytes = record.encode();
-			let unread = &mut &bytes[..];
-			let theirs = clob_engine_core::Record::decode(unread).unwrap();
-			assert!(unread.is_empty());
-			assert_eq!(format!("{theirs:?}"), format!("{record:?}"));
-		}
-	}
-
-	/// The differential test hands records to the published engine this way.
+	/// The differential test hands records to the published engine this way. Its `Debug` text
+	/// names every field, so equal text means equal fields in order.
 	#[test]
 	fn records_transcode_to_v02() {
 		for input in one_of_each() {
@@ -471,5 +452,127 @@ mod tests {
 			.map(|input| input.encode()[0])
 			.collect();
 		assert_eq!(not_chain, [6, 7, 13, 16, 17, 18, 19, 20, 21, 22]);
+	}
+	/// Encodes to exactly `parts`, and back.
+	fn assert_golden(input: Input, parts: &[&[u8]]) {
+		let expected = parts.concat();
+		assert_eq!(input.encode(), expected);
+		assert_eq!(Input::decode(&mut &expected[..]), Ok(input));
+	}
+
+	#[test]
+	fn user_inputs_have_golden_bytes() {
+		let account = AccountId([1; 20]);
+		let signer = Signer::Agent([5; 32]);
+		let fields = [5u64, 6, 7, 8, 9].map(u64::to_le_bytes).concat();
+		let all = CancelAll {
+			account,
+			market: Some(3),
+			nonce: 5,
+			signer: Signer::Account,
+		};
+		assert_golden(
+			Input::CancelAll(all),
+			&[&[16], &[1; 20], &[1, 3, 0, 0, 0], &5u64.to_le_bytes(), &[0]],
+		);
+		assert_golden(
+			Input::CancelAll(CancelAll {
+				market: None,
+				signer,
+				..all
+			}),
+			&[&[16], &[1; 20], &[0], &5u64.to_le_bytes(), &[1], &[5; 32]],
+		);
+		assert_golden(
+			Input::ApproveAgent(ApproveAgent {
+				account,
+				key_type: 1,
+				agent_id: [2; 32],
+				expiry: 9,
+				nonce: 3,
+				agent_key: [4; 65],
+			}),
+			&[
+				&[17],
+				&[1; 20],
+				&[1],
+				&[2; 32],
+				&9u64.to_le_bytes(),
+				&3u64.to_le_bytes(),
+				&[4; 65],
+			],
+		);
+		assert_golden(
+			Input::RevokeAgent(RevokeAgent {
+				account,
+				agent_id: [2; 32],
+				nonce: 4,
+				signer,
+			}),
+			&[
+				&[18],
+				&[1; 20],
+				&[2; 32],
+				&4u64.to_le_bytes(),
+				&[1],
+				&[5; 32],
+			],
+		);
+		assert_golden(
+			Input::Amend(Amend {
+				account,
+				market: 3,
+				order_nonce: 5,
+				price_ticks: 6,
+				qty_lots: 7,
+				nonce: 8,
+				expiry: 9,
+				signer,
+			}),
+			&[
+				&[19],
+				&[1; 20],
+				&3u32.to_le_bytes(),
+				&fields,
+				&[1],
+				&[5; 32],
+			],
+		);
+		assert_golden(
+			Input::PlaceStop(PlaceStop {
+				account,
+				market: 3,
+				side: Side::Sell,
+				kind: StopKind::Market,
+				trigger_ticks: 5,
+				price_ticks: 6,
+				qty_lots: 7,
+				nonce: 8,
+				expiry: 9,
+				signer,
+			}),
+			&[
+				&[20],
+				&[1; 20],
+				&3u32.to_le_bytes(),
+				// Sell, stop-market.
+				&[1, 1],
+				&fields,
+				&[1],
+				&[5; 32],
+			],
+		);
+	}
+
+	#[test]
+	fn a_record_is_its_seq_its_time_and_its_input() {
+		let record = Record {
+			seq: 2,
+			timestamp: 3,
+			input: Input::RunTriggeredStop,
+		};
+		// This input has no payload: the variant index is all of it.
+		let expected = [&2u64.to_le_bytes()[..], &3u64.to_le_bytes(), &[21]].concat();
+		assert_eq!(record.encode(), expected);
 	}
 }

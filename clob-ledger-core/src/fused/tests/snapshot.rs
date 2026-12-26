@@ -5,8 +5,8 @@
 use super::*;
 use crate::{decode_fused_snapshot, encode_fused_snapshot};
 use clob_engine_core::{
-	encode_matcher_snapshot, frame, Balances, CancelOrder, CancelTarget, GroupId, Market,
-	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, GroupId, Market, MatcherRecord,
+	OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
 };
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +157,8 @@ fn halves_that_disagree_are_refused() {
 	);
 }
 
+type ByAsset<T> = BTreeMap<(AccountId, AssetKind), T>;
+
 /// The stored fields of a [`Matcher`](clob_engine_core::Matcher), in order. The fields are
 /// private there, so a test that breaks one goes through the bytes.
 #[derive(Encode, Decode)]
@@ -166,7 +168,8 @@ struct MatcherFields {
 	mode: EngineMode,
 	fee_account: Option<AccountId>,
 	markets: BTreeMap<MarketId, Market>,
-	pool: (Balances, BTreeMap<(AccountId, AssetKind), u128>),
+	/// The balances, each `(available, locked)`, and the accrued fees.
+	pool: (ByAsset<(u128, u128)>, ByAsset<u128>),
 	orders: BTreeMap<OrderId, Order>,
 	by_account: BTreeSet<(AccountId, OrderId)>,
 	by_nonce: BTreeMap<(AccountId, u64), OrderId>,

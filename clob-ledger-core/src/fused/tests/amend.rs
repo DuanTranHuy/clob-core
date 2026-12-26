@@ -6,7 +6,13 @@ use super::{
 	*,
 };
 use crate::ApproveAgent;
-use clob_engine_core::{quote_units, AgentId, Amend, Balance, Fill, OrderId};
+use clob_engine_core::{quote_units, AgentId, Amend, Fill, OrderId};
+
+#[derive(Debug, PartialEq)]
+struct Balance {
+	available: u128,
+	locked: u128,
+}
 
 /// Market 0 (reference 50, band 10%); accounts 1 to 3 hold plenty of both assets.
 fn funded() -> Harness {
@@ -44,7 +50,7 @@ impl Harness {
 		self.apply(Input::Amend(amend))
 	}
 
-	/// Free and held, as the engine would show the balance.
+	/// Free and held.
 	fn balance(&self, who: AccountId, asset: AssetKind) -> Balance {
 		Balance {
 			available: self.fused.ledger().available(&who, asset),

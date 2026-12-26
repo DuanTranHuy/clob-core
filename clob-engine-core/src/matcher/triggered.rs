@@ -2,12 +2,12 @@
 //! and `MatcherInput::RunTriggeredStop`, which runs one queued stop as an order.
 
 use super::{
-	place::{within_band, Accepted, Funding},
+	place::{within_band, Accepted, Funding, Taker},
 	Matcher, MatcherError,
 };
 use crate::{
-	engine::Taker, input::EngineMode, lock::locked_asset, OrderId, OrderKind, Output, RejectReason,
-	Side, Stop, StopKind, TimeInForce,
+	lock::locked_asset, EngineMode, OrderId, OrderKind, Output, RejectReason, Side, Stop, StopKind,
+	TimeInForce,
 };
 use clob_primitives::{MarketId, Seq};
 use std::collections::{BTreeMap, BTreeSet};

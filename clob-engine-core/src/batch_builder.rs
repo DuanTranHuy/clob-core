@@ -2,11 +2,10 @@
 //! batches that pass `clob_primitives::check_shape` and the pallet's size limits.
 
 use crate::{
-	hash::{leaf_hash, merkle_root, root_of},
-	AccountId, Fill, Output, Record,
+	hash::{merkle_root, root_of},
+	AccountId, Fill, Output,
 };
 use clob_primitives::{AssetKind, Batch, BatchId, Delta, Epoch, Root, Seq, WithdrawAnswer};
-use scale_codec::Encode;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -121,7 +120,7 @@ fn net_of(fills: &[Fill]) -> Result<Net, BatchError> {
 }
 
 impl BatchBuilder {
-	/// Resumes after the chain's `LastBatchId` and `LastSeq`. `epoch` is the engine's current
+	/// Resumes after the chain's `LastBatchId` and `LastSeq`. `epoch` is the exchange's current
 	/// epoch: an `EpochReset` among the records observed next overrides it, and otherwise the
 	/// epoch has not changed since `last_seq`.
 	pub fn new(epoch: Epoch, last_batch_id: BatchId, last_seq: Seq) -> Self {
@@ -167,18 +166,14 @@ impl BatchBuilder {
 		Ok(())
 	}
 
-	/// [`BatchBuilder::observe_leaf`] for one of this crate's records.
-	pub fn observe(&mut self, record: &Record, outputs: &[Output]) -> Result<(), BatchError> {
-		self.observe_leaf(record.seq, leaf_hash(&record.encode()), outputs)
-	}
-
-	/// Takes in one applied record: its `seq`, its `inputs_root` leaf ([`leaf_hash`] of its
-	/// SCALE encoding), and what the core emitted for it. Records must arrive in `seq` order
-	/// with no gaps; one that does not is refused and changes nothing. A batch must never cover
-	/// a record the journal could still lose, so either observe a record only once the journal
-	/// has made it durable, or call `build` only right after a commit. An `EpochReset` drops the
-	/// fills and withdraw answers of every pending record (they can no longer settle) but
-	/// keeps the records, because the next batch must still cover their `seq` range.
+	/// Takes in one applied record: its `seq`, its `inputs_root` leaf (the
+	/// [`leaf_hash`](crate::hash::leaf_hash) of its SCALE encoding), and what the core emitted
+	/// for it. Records must arrive in `seq` order with no gaps; one that does not is refused and
+	/// changes nothing. A batch must never cover a record the journal could still lose, so
+	/// either observe a record only once the journal has made it durable, or call `build` only
+	/// right after a commit. An `EpochReset` drops the fills and withdraw answers of every
+	/// pending record (they can no longer settle) but keeps the records, because the next batch
+	/// must still cover their `seq` range.
 	pub fn observe_leaf(
 		&mut self,
 		seq: Seq,

@@ -1,7 +1,11 @@
 use super::*;
-use crate::{hash::EMPTY_ROOT, Input, Side};
+use crate::{
+	hash::{leaf_hash, EMPTY_ROOT},
+	Side,
+};
 use clob_primitives::check_shape;
 use proptest::prelude::*;
+use scale_codec::Encode;
 
 mod window;
 
@@ -65,53 +69,6 @@ fn delta(account: u8, asset: AssetKind, amount: i128) -> Delta<AccountId> {
 fn builds_nothing_when_nothing_is_pending() {
 	let builder = BatchBuilder::new(0, 0, 0);
 	assert_eq!(builder.build(LIMITS), Ok(vec![]));
-}
-
-/// Fills, withdraw answers, an epoch reset, and a settled prefix, through both entry points.
-#[test]
-fn observe_leaf_builds_what_observe_built() {
-	let steps = [
-		vec![Output::Fill(fill(1, 2, 2)), answered(1, 5)],
-		vec![],
-		vec![Output::EpochReset { epoch: 4 }],
-		vec![answered(2, 0), Output::Fill(fill(3, 4, 1))],
-		vec![Output::Fill(fill(5, 6, 1)), Output::Fill(fill(7, 8, 1))],
-	];
-	let mut by_record = BatchBuilder::new(3, 4, 10);
-	let mut by_leaf = BatchBuilder::new(3, 4, 10);
-	for (seq, outputs) in (11u64..).zip(&steps) {
-		let record = Record {
-			seq,
-			timestamp: 1_000 + seq,
-			input: Input::Withdrawn { id: seq },
-		};
-		let leaf = leaf_hash(&record.encode());
-		assert_eq!(by_record.observe(&record, outputs), Ok(()));
-		assert_eq!(by_leaf.observe_leaf(seq, leaf, outputs), Ok(()));
-		for limits in [LIMITS, SPLIT] {
-			let batches = by_leaf.build(limits).unwrap();
-			assert_eq!(by_record.build(limits), Ok(batches.clone()));
-			// The leaves are what the root commits to.
-			if seq == 11 {
-				assert_eq!(batches[0].inputs_root, leaf);
-			}
-		}
-	}
-	assert_eq!(by_leaf.build(SPLIT).unwrap().len(), 2);
-	for builder in [&mut by_record, &mut by_leaf] {
-		builder.settled(5, 13).unwrap();
-	}
-	assert_eq!(by_record.build(LIMITS), by_leaf.build(LIMITS));
-	// Both refuse a gap alike.
-	let gap = Record {
-		seq: 17,
-		timestamp: 0,
-		input: Input::RunTriggeredStop,
-	};
-	assert_eq!(
-		by_record.observe(&gap, &[]),
-		by_leaf.observe_leaf(17, leaf(17), &[])
-	);
 }
 
 #[test]

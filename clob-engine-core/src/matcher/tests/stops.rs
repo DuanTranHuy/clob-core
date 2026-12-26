@@ -4,7 +4,7 @@
 //! `clob-ledger-core/src/fused/tests/stops.rs`.
 
 use super::{triggers::queue, *};
-use crate::{base_units, input::EngineMode, quote_units, OrderId, RejectReason, Stop, StopKind};
+use crate::{base_units, quote_units, EngineMode, OrderId, RejectReason, Stop, StopKind};
 
 /// A stop on market 0.
 pub(super) fn stop(

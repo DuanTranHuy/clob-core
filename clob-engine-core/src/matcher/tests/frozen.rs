@@ -5,7 +5,7 @@ use super::{
 	triggers::queue,
 	*,
 };
-use crate::{input::EngineMode, RejectReason, StopKind};
+use crate::{EngineMode, RejectReason, StopKind};
 
 fn freeze(h: &mut Harness) {
 	h.apply(MatcherInput::ModeChanged {

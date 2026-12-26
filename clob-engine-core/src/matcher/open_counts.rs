@@ -6,10 +6,12 @@
 //! decoding a matcher, at the end of this file, counts again.
 
 use super::{legs::LegTally, FeeInterval, Matcher, MatcherError};
-use crate::{engine::OpenCounts, AccountId, FillCap, OrderId};
+use crate::{AccountId, FillCap, OrderId};
 use clob_primitives::MarketId;
 use scale_codec::{Decode, Error, Input};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) type OpenCounts = BTreeMap<(AccountId, MarketId), u32>;
 
 impl Matcher {
 	/// How many slots of `market`'s open-order cap `account` holds: its resting orders and
@@ -65,8 +67,8 @@ impl Matcher {
 	pub(super) fn assert_open_counts(&self) {
 		let orders = self.orders.values().map(|o| (o.account, o.market, o.id));
 		let stops = self.stops.values().map(|s| (s.account, s.market, s.id));
-		let mut by_account = std::collections::BTreeSet::new();
-		let mut counted = crate::engine::OpenCounts::new();
+		let mut by_account = BTreeSet::new();
+		let mut counted = OpenCounts::new();
 		for (account, market, id) in orders.chain(stops) {
 			by_account.insert((account, id));
 			*counted.entry((account, market)).or_insert(0) += 1;

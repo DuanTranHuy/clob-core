@@ -1,4 +1,4 @@
-//! What orders and stops lock, and the shape rules that need no engine state.
+//! What orders and stops lock, and the shape rules that need no state.
 
 use crate::{
 	base_units, quote_units, OrderKind, PlaceOrder, PlaceStop, Side, StopKind, TimeInForce,
@@ -95,8 +95,8 @@ pub fn stop_is_well_formed(config: &MarketConfig, stop: &PlaceStop) -> bool {
 mod tests {
 	use super::*;
 	use crate::{
-		AccountId, Engine, Input, OrderKind, Output, PlaceOrder, PlaceStop, Record, RejectReason,
-		Side, Signer, StopKind, TimeInForce,
+		AccountId, Funds, Matcher, MatcherInput, MatcherRecord, Message, OrderKind, Output,
+		PlaceOrder, PlaceStop, RejectReason, Side, Signer, Source, StopKind, TimeInForce,
 	};
 	use clob_primitives::{AssetKind, MarketConfig, MarketId};
 
@@ -150,44 +150,48 @@ mod tests {
 		}
 	}
 
-	fn apply(engine: &mut Engine, input: Input) -> Vec<Output> {
-		let seq = engine.last_seq() + 1;
-		let record = Record {
-			seq,
-			timestamp: 1_000 + seq,
-			input,
-		};
-		engine.apply(&record).expect("the record is valid")
+	/// What a matcher with the three markets at reference price 50 answers to `message`.
+	fn answer(message: Message) -> Vec<Output> {
+		let account = AccountId([8; 20]);
+		let markets = [BANDED, NO_UP_BAND, NO_DOWN_BAND].map(|id| MatcherInput::MarketCreated {
+			id,
+			config: config_of(id),
+			initial_price_ticks: 50,
+		});
+		let source = Source { from: 1, seq: 1 };
+		let inputs = [MatcherInput::FeeAccountSet { account }]
+			.into_iter()
+			.chain(markets)
+			.chain([MatcherInput::Message { source, message }]);
+		let mut matcher = Matcher::default();
+		let mut outputs = Vec::new();
+		for (seq, input) in (1..).zip(inputs) {
+			let record = MatcherRecord {
+				seq,
+				timestamp: 1_000 + seq,
+				input,
+			};
+			outputs = matcher.apply(&record).expect("the record is valid").outputs;
+		}
+		outputs
 	}
 
-	/// Three markets at reference price 50 and an owner who can afford anything here.
-	fn engine() -> Engine {
-		let mut engine = Engine::default();
-		let account = AccountId([9; 20]);
-		apply(&mut engine, Input::TreasurySet { account });
-		let account = AccountId([8; 20]);
-		apply(&mut engine, Input::FeeAccountSet { account });
-		for id in [BANDED, NO_UP_BAND, NO_DOWN_BAND] {
-			let created = Input::MarketCreated {
-				id,
-				config: config_of(id),
-				initial_price_ticks: 50,
-				base_amount: 1,
-				quote_amount: 1,
-				base_credited: 0,
-				quote_credited: 0,
-			};
-			apply(&mut engine, created);
+	/// More than anything here locks.
+	fn plenty(side: Side) -> Funds {
+		Funds {
+			asset: locked_asset(&config_of(BANDED), side),
+			amount: 1_000_000,
 		}
-		for asset in [AssetKind::Asset(1), AssetKind::Native] {
-			let deposit = Input::Deposited {
-				who: OWNER,
-				asset,
-				amount: 1_000_000,
-			};
-			apply(&mut engine, deposit);
-		}
-		engine
+	}
+
+	fn place(order: PlaceOrder) -> Vec<Output> {
+		let funds = plenty(order.side);
+		answer(Message::Place { order, funds })
+	}
+
+	fn place_stop(stop: PlaceStop) -> Vec<Output> {
+		let funds = plenty(stop.side);
+		answer(Message::PlaceStop { stop, funds })
 	}
 
 	fn is_invalid(outputs: &[Output]) -> bool {
@@ -269,7 +273,7 @@ mod tests {
 		];
 		for (stop, expected) in cases {
 			assert_eq!(stop_lock(&config, &stop), Some(expected), "{stop:?}");
-			let outputs = apply(&mut engine(), Input::PlaceStop(stop));
+			let outputs = place_stop(stop);
 			assert!(
 				matches!(
 					outputs.as_slice(),
@@ -283,7 +287,7 @@ mod tests {
 	}
 
 	#[test]
-	fn shape_rules_match_the_engine() {
+	fn shape_rules_match_the_matcher() {
 		use OrderKind::{Limit, Market};
 		use TimeInForce::{Fok, Gtc, Ioc, PostOnly};
 		let orders = [
@@ -305,7 +309,7 @@ mod tests {
 					..order(side, kind, price, qty)
 				};
 				assert_eq!(order_is_well_formed(&order), well_formed, "{order:?}");
-				let outputs = apply(&mut engine(), Input::PlaceOrder(order));
+				let outputs = place(order);
 				assert_eq!(is_invalid(&outputs), !well_formed, "{order:?}");
 			}
 		}
@@ -338,7 +342,7 @@ mod tests {
 				well_formed,
 				"{stop:?}"
 			);
-			let outputs = apply(&mut engine(), Input::PlaceStop(stop));
+			let outputs = place_stop(stop);
 			assert_eq!(is_invalid(&outputs), !well_formed, "{stop:?}");
 		}
 	}
