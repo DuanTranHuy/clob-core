@@ -65,7 +65,8 @@ pub struct Returns {
 	pub credits: Vec<(AccountId, AssetKind, u128)>,
 	/// `(account, market, legs)`: how many of the account's orders and stops there are finished.
 	pub closed: Vec<(AccountId, MarketId, u32)>,
-	/// The withdraw requests whose `ReleaseFor` is done.
+	/// The withdraw request whose `ReleaseFor` is done, if any. More than one is refused: the
+	/// sender ends a run at a `Released`.
 	pub released: Vec<WithdrawId>,
 }
 

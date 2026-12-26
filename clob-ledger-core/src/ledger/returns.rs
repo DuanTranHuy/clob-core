@@ -14,8 +14,8 @@ impl Ledger {
 	}
 
 	/// Adds the credits to the free balances, takes the finished legs off the open ones, and
-	/// moves the group's watermark to `returns.last`. Then each released withdraw request that
-	/// still waits is answered, or the next group is asked. `Input::Returns` does this too; call
+	/// moves the group's watermark to `returns.last`. Then the released withdraw request, if it
+	/// still waits, is answered, or the next group is asked. `Input::Returns` does this too; call
 	/// it directly only for returns that belong to the record just applied, since it takes no seq.
 	/// An error leaves the ledger as it was.
 	pub fn receive(&mut self, returns: &Returns) -> Result<Step, LedgerError> {
@@ -34,6 +34,7 @@ impl Ledger {
 				last: returns.last,
 			});
 		}
+		returns.check_released()?;
 		// A run may name a key more than once, so each entry is checked against the ones before
 		// it, and nothing is written until all of them pass.
 		let mut balances = BTreeMap::new();
@@ -75,12 +76,16 @@ impl Ledger {
 impl Returns {
 	/// Packs what group `from` returned over its records `first` to `last`, each kind in the
 	/// order given. `None` if they returned nothing, so there is nothing to journal.
+	///
+	/// The caller ends a run at the first record that returns a [`Return::Released`] and starts
+	/// the next run after it. A run with a second one is an error, as [`Ledger::receive`]
+	/// would refuse it.
 	pub fn from_run(
 		from: GroupId,
 		first: Seq,
 		last: Seq,
 		run: impl IntoIterator<Item = Return>,
-	) -> Option<Returns> {
+	) -> Result<Option<Returns>, LedgerError> {
 		let mut returns = Returns {
 			from,
 			first,
@@ -104,8 +109,21 @@ impl Returns {
 				Return::Released { withdraw_id } => returns.released.push(withdraw_id),
 			}
 		}
+		returns.check_released()?;
 		let is_empty =
 			returns.credits.is_empty() && returns.closed.is_empty() && returns.released.is_empty();
-		(!is_empty).then_some(returns)
+		Ok((!is_empty).then_some(returns))
+	}
+
+	/// Refuses more than one released request: two could both ask the same group next, from one
+	/// ledger record, and a group takes one message per record.
+	fn check_released(&self) -> Result<(), LedgerError> {
+		match self.released.len() {
+			0 | 1 => Ok(()),
+			released => Err(LedgerError::TooManyReleased {
+				from: self.from,
+				released,
+			}),
+		}
 	}
 }

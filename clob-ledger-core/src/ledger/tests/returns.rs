@@ -176,12 +176,11 @@ fn from_run_packs_each_kind_in_order() {
 			credit(1, 11),
 			closed(0, 3),
 			credit(2, 12),
-			Return::Released { withdraw_id: 7 },
 		],
 	);
 	assert_eq!(
 		packed,
-		Some(Returns {
+		Ok(Some(Returns {
 			from: 4,
 			first: 5,
 			last: 6,
@@ -191,10 +190,22 @@ fn from_run_packs_each_kind_in_order() {
 				(acct(2), QUOTE, 12)
 			],
 			closed: vec![(acct(1), 1, 2), (acct(1), 0, 3)],
-			released: vec![8, 7],
+			released: vec![8],
+		}))
+	);
+	assert_eq!(Returns::from_run(4, 5, 6, []), Ok(None));
+}
+
+#[test]
+fn from_run_refuses_a_second_released() {
+	let run = [8, 7].map(|withdraw_id| Return::Released { withdraw_id });
+	assert_eq!(
+		Returns::from_run(4, 5, 6, run),
+		Err(LedgerError::TooManyReleased {
+			from: 4,
+			released: 2
 		})
 	);
-	assert_eq!(Returns::from_run(4, 5, 6, []), None);
 }
 
 #[test]

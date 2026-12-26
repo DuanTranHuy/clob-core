@@ -5,10 +5,12 @@ mod common;
 
 use clob_engine_core::{
 	AccountId, CancelReason, GroupId, Matcher, MatcherInput, MatcherRecord, Message, OrderKind,
-	Output, PlaceOrder, Side, Signer, Source, TimeInForce,
+	Output, PlaceOrder, Return, Side, Signer, Source, TimeInForce,
 };
-use clob_ledger_core::{Input, Ledger, LedgerConfig, Outbound, Record, Returns, Routes, Step};
-use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
+use clob_ledger_core::{
+	Input, Ledger, LedgerConfig, LedgerError, Outbound, Record, Returns, Routes, Step,
+};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq, WithdrawId};
 use common::{acct, config, FEES, QUOTE, TREASURY};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -68,14 +70,21 @@ impl Exchange {
 				exchange.matcher(*group, input);
 			}
 		}
-		exchange.apply(Input::Deposited {
-			who: acct(1),
+		exchange.open_orders(acct(1), free);
+		assert_eq!(GROUPS.map(|group| exchange.open_in(group)), [1, 1]);
+		exchange
+	}
+
+	/// Gives `account` one buy that holds 500 in each market, and `free` besides.
+	fn open_orders(&mut self, account: AccountId, free: u128) {
+		self.apply(Input::Deposited {
+			who: account,
 			asset: QUOTE,
 			amount: 1_000 + free,
 		});
 		for market in [0, 1] {
-			exchange.apply(Input::PlaceOrder(PlaceOrder {
-				account: acct(1),
+			self.apply(Input::PlaceOrder(PlaceOrder {
+				account,
 				market,
 				side: Side::Buy,
 				kind: OrderKind::Limit,
@@ -86,11 +95,9 @@ impl Exchange {
 				expiry: u64::MAX,
 				signer: Signer::Account,
 			}));
-			exchange.deliver();
+			self.deliver();
 		}
-		assert_eq!(GROUPS.map(|group| exchange.open_in(group)), [1, 1]);
-		exchange.outputs.clear();
-		exchange
+		self.outputs.clear();
 	}
 
 	fn apply(&mut self, input: Input) {
@@ -114,6 +121,12 @@ impl Exchange {
 
 	/// Applies one record of `group` and gives the ledger what it returned.
 	fn matcher(&mut self, group: GroupId, input: MatcherInput) {
+		let (seq, returned) = self.match_only(group, input);
+		self.give_back(group, seq, returned);
+	}
+
+	/// Applies one record of `group`. The result is its seq and what it returned.
+	fn match_only(&mut self, group: GroupId, input: MatcherInput) -> (Seq, Vec<Return>) {
 		let matcher = self.matchers.get_mut(&group).expect("a known group");
 		let seq = matcher.last_seq() + 1;
 		let record = MatcherRecord {
@@ -123,7 +136,13 @@ impl Exchange {
 		};
 		let applied = matcher.apply(&record).expect("record applies");
 		self.outputs.extend(applied.outputs);
-		if let Some(returns) = Returns::from_run(group, seq, seq, applied.returns) {
+		(seq, applied.returns)
+	}
+
+	/// Gives the ledger what record `seq` of `group` returned.
+	fn give_back(&mut self, group: GroupId, seq: Seq, returned: Vec<Return>) {
+		let returns = Returns::from_run(group, seq, seq, returned).expect("at most one release");
+		if let Some(returns) = returns {
 			// The answer to a returned release may be a message of its own. It must come from a
 			// newer ledger record than the last message, so the returns are journalled.
 			self.apply(Input::Returns(returns));
@@ -138,9 +157,13 @@ impl Exchange {
 	}
 
 	fn request(&mut self, id: WithdrawId, amount: u128) {
+		self.request_by(acct(1), id, amount);
+	}
+
+	fn request_by(&mut self, who: AccountId, id: WithdrawId, amount: u128) {
 		self.apply(Input::WithdrawRequested {
 			id,
-			who: acct(1),
+			who,
 			asset: QUOTE,
 			amount,
 		});
@@ -239,4 +262,53 @@ fn a_release_that_arrives_after_the_block_bound_only_credits() {
 	assert_eq!(e.ledger.available(&acct(1), QUOTE), 500);
 	assert_eq!(e.outputs.len(), 2);
 	assert_eq!((e.open_in(4), e.open_in(7)), (0, 1));
+}
+
+/// Two accounts wait for the same groups at once. What the first group returned for them must
+/// not share a run, or both next messages would carry the seq of one ledger record.
+#[test]
+fn two_requests_released_together_ask_the_next_group_from_two_records() {
+	let mut e = Exchange::new(0);
+	e.open_orders(acct(2), 0);
+	e.request_by(acct(1), 1, 1_000);
+	e.request_by(acct(2), 2, 1_000);
+	// The first group handles both before the ledger hears of either.
+	let mut returned = vec![];
+	for (source, sent) in std::mem::take(&mut e.in_transit) {
+		assert_eq!(sent.to, 4);
+		let message = sent.message;
+		returned.push(e.match_only(4, MatcherInput::Message { source, message }));
+	}
+	let (first, last) = (returned[0].0, returned[1].0);
+	let together = returned.iter().flat_map(|(_, returned)| returned.clone());
+	assert_eq!(
+		Returns::from_run(4, first, last, together),
+		Err(LedgerError::TooManyReleased {
+			from: 4,
+			released: 2
+		})
+	);
+	for (seq, returned) in returned {
+		e.give_back(4, seq, returned);
+	}
+	let sent: Vec<_> = e.in_transit.iter().map(|(_, sent)| sent.to).collect();
+	assert_eq!(sent, [7, 7]);
+	assert!(e.in_transit[0].0.seq < e.in_transit[1].0.seq);
+	e.deliver();
+	e.deliver();
+	assert!(e.in_transit.is_empty());
+	let answers: Vec<_> = e
+		.outputs
+		.iter()
+		.filter(|output| matches!(output, Output::WithdrawAnswered { .. }))
+		.cloned()
+		.collect();
+	assert_eq!(
+		answers,
+		[
+			answered(1, acct(1), 1_000, 1_000),
+			answered(2, acct(2), 1_000, 1_000)
+		]
+	);
+	assert_eq!((e.open_in(4), e.open_in(7)), (0, 0));
 }

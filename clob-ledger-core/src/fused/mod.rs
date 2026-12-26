@@ -96,7 +96,7 @@ impl Fused {
 			},
 		})?;
 		outputs.extend(applied.outputs);
-		if let Some(returns) = Returns::from_run(MATCHER_GROUP, seq, seq, applied.returns) {
+		if let Some(returns) = Returns::from_run(MATCHER_GROUP, seq, seq, applied.returns)? {
 			let step = self.ledger.receive(&returns)?;
 			// A withdrawal asks one group at a time, and here there is no second one.
 			if !step.messages.is_empty() {

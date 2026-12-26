@@ -182,6 +182,15 @@ pub enum LedgerError {
 		/// The legs the entry closes.
 		closed: u32,
 	},
+	/// `Returns` with more than one released withdraw request. Each may make the ledger ask the
+	/// next group, and a record sends a group at most one message.
+	#[error("returns of group {from} release {released} requests, but a run ends at the first")]
+	TooManyReleased {
+		/// The matcher group.
+		from: GroupId,
+		/// How many requests the run releases.
+		released: usize,
+	},
 	/// The record at this seq carries an input the ledger does not handle yet.
 	#[error("the input of record {0} is not supported yet")]
 	Unsupported(Seq),

@@ -186,15 +186,31 @@ fn a_group_that_answered_is_not_asked_again() {
 	assert_eq!(h.ledger.open_legs(&acct(1), 0), 1);
 }
 
+/// Both would ask group 3 next, and one record sends a group at most one message.
 #[test]
-fn requests_released_in_one_run_are_answered_in_its_order() {
+fn a_run_that_releases_two_requests_is_refused() {
 	let mut h = two_groups();
-	h.apply(request(1, 600));
-	h.apply(request(2, 550));
-	// 600 are free after the credit; the second gets them, and the first has to ask on.
-	let step = h.released(2, Some(1), &[2, 1]);
-	assert_eq!(step.outputs, paid(2, 550, 550).outputs);
-	assert_eq!(step.messages, asks(3, 1, 550).messages);
+	h.apply(request(1, 5_000));
+	h.apply(request(2, 5_000));
+	let returns = Returns {
+		from: 2,
+		first: 1,
+		last: 2,
+		credits: vec![(acct(1), QUOTE, 500)],
+		closed: vec![(acct(1), 1, 1)],
+		released: vec![1, 2],
+	};
+	let error = LedgerError::TooManyReleased {
+		from: 2,
+		released: 2,
+	};
+	let before = h.ledger.clone();
+	assert_eq!(h.ledger.receive(&returns), Err(error.clone()));
+	assert_eq!(h.ledger, before);
+	assert_eq!(h.try_apply(Input::Returns(returns)), Err(error));
+	assert_eq!(h.ledger, before);
+	assert!(h.ledger.waiting(1).is_some() && h.ledger.waiting(2).is_some());
+	assert_eq!(h.free(), 100);
 }
 
 #[test]

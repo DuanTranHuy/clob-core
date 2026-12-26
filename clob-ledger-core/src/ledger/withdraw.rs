@@ -81,7 +81,8 @@ impl Ledger {
 
 	/// The groups asked for these requests are done, and what they freed is credited. Each
 	/// request that still waits is answered, or the next group is asked. One that the block
-	/// bound answered before its group did is no longer here and is skipped.
+	/// bound answered before its group did is no longer here and is skipped. `receive` passes at
+	/// most one, so this sends at most one message.
 	pub(super) fn released(&mut self, ids: &[WithdrawId]) -> Result<Step, LedgerError> {
 		let mut step = Step::default();
 		for id in ids {
