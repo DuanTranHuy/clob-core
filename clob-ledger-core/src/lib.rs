@@ -23,7 +23,7 @@ mod nonce;
 mod routes;
 
 pub use available::Available;
-pub use fused::{Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
+pub use fused::{observe, Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 pub use input::{ApproveAgent, Input, Record, Returns, RevokeAgent};
 pub use ledger::{
 	AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Payout, Step, Waiting,

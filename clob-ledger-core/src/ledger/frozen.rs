@@ -7,9 +7,11 @@ use clob_primitives::{AssetKind, Epoch};
 
 impl Ledger {
 	/// The pallet paid out the account's whole `Ledger` balance of `asset`, whatever the free
-	/// balance here says. No batch can settle while frozen, so the settled balance, now zero, is
-	/// the truth. What orders and stops hold stays with the matcher until the next epoch drops
-	/// it; it cannot trade before that.
+	/// balance here says. What orders and stops hold stays with the matcher; it cannot trade, but
+	/// a cancel, which works in every mode, makes it free again, and a withdraw request may then
+	/// be answered with money the chain no longer has. That is safe on two conditions, which the
+	/// pallet keeps: it settles nothing while frozen, so no such answer is ever paid, and it
+	/// leaves `Frozen` only through `Unfrozen`, which drops those balances and payouts.
 	pub(super) fn emergency_withdrawn(
 		&mut self,
 		who: &AccountId,

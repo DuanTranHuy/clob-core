@@ -21,6 +21,9 @@ come from the chain. Markets, last prices, nonces, and agent grants stay.
 A trade that reaches the trigger of a waiting stop queues that stop. While `Fused::has_triggered`
 is true and the exchange is active, add `Input::RunTriggeredStop` records; each runs one stop.
 
+To settle on the chain, give every applied record and its outputs to `observe`, which feeds the
+`BatchBuilder` of `clob-engine-core`.
+
 ## Usage
 
 ```rust

@@ -1,22 +1,24 @@
-//! Property test: trading never creates or destroys funds, and the batches the engine builds
-//! keep the chain's `Ledger` equal to the engine's balances.
+//! Property test: trading never creates or destroys funds, and the batches built from a fused run
+//! keep the chain's `Ledger` equal to what the ledger and the matcher hold together.
 //!
-//! - Per asset, the sum of every balance (available + locked, fees included) changes only
-//!   by deposits, listing credits, withdraw payouts, and payouts the chain failed and
-//!   credited back.
+//! - Per asset, the sum of every `Fused::total` (free, held by orders and stops, and fees not
+//!   paid out yet) changes only by deposits, listing credits, withdraw payouts, and payouts the
+//!   chain failed and credited back.
 //! - A simulated pallet credits deposits and listings to its `Ledger` and settles batches
 //!   the way `settle_batch` does: every delta through `clob_primitives::apply_delta`, then
-//!   every non-zero withdrawal as a checked debit, then the payout's outcome. `Engine::fill`
-//!   moves the engine's balances and `Fill::deltas` tells the chain about the trade; after
-//!   every record, settling everything pending must leave the simulated `Ledger` equal to
-//!   the engine's balances, key by key, so any path where the two disagree fails here.
+//!   every non-zero withdrawal as a checked debit, then the payout's outcome. The matcher moves
+//!   the funds of a trade and `Fill::deltas` tells the chain about it; after every record,
+//!   settling everything pending must leave the simulated `Ledger` equal to `Fused::total`, key
+//!   by key, so any path where the two disagree fails here.
 
 mod common;
 
 use clob_engine_core::{
-	AccountId, Amend, BatchBuilder, BatchLimits, CancelOrder, CancelTarget, Engine, EngineMode,
-	Input, OrderKind, Output, Payout, PlaceOrder, PlaceStop, Side, Signer, StopKind, TimeInForce,
+	AccountId, Amend, BatchBuilder, BatchLimits, CancelOrder, CancelTarget, EngineMode,
+	FeeInterval, FillCap, OrderKind, Output, PlaceOrder, PlaceStop, Side, Signer, StopKind,
+	TimeInForce,
 };
+use clob_ledger_core::{observe, Fused, Input, Payout};
 use clob_primitives::{
 	apply_delta, check_shape, AssetKind, Batch, BatchId, MarketConfig, Seq, WithdrawId,
 };
@@ -152,9 +154,9 @@ impl Chain {
 
 	/// Settles `batch` as `settle_batch` does and panics where the pallet would reject it:
 	/// shape, order, and size; every delta through `apply_delta`; then every non-zero
-	/// withdrawal as a checked debit. Returns the payouts it debited, which `engine` still
+	/// withdrawal as a checked debit. Returns the payouts it debited, which `fused` still
 	/// tracks because the chain has not reported them yet.
-	fn settle(&mut self, batch: &Batch<AccountId>, engine: &Engine) -> Vec<(WithdrawId, Payout)> {
+	fn settle(&mut self, batch: &Batch<AccountId>, fused: &Fused) -> Vec<(WithdrawId, Payout)> {
 		assert_eq!(check_shape(batch), Ok(()));
 		assert_eq!(
 			(batch.batch_id, batch.seq_start),
@@ -175,9 +177,10 @@ impl Chain {
 		}
 		let mut payouts = Vec::new();
 		for answer in batch.withdrawals.iter().filter(|answer| answer.paid > 0) {
-			let payout = *engine
+			let payout = *fused
+				.ledger()
 				.payout(answer.id)
-				.expect("the engine tracks every non-zero answer until the chain reports it");
+				.expect("the ledger tracks every non-zero answer until the chain reports it");
 			assert_eq!(payout.amount, answer.paid);
 			let key = (payout.who, payout.asset);
 			let before = self.ledger.get(&key).copied().unwrap_or(0);
@@ -196,26 +199,32 @@ impl Chain {
 	}
 }
 
-/// The simulated `Ledger` (zero entries ignored) equals the engine's balances
-/// (available + locked), key by key.
-fn assert_ledger_matches(ledger: &Ledger, engine: &Engine) {
+/// The simulated `Ledger` (zero entries ignored) equals `Fused::total`, key by key.
+fn assert_ledger_matches(ledger: &Ledger, fused: &Fused) {
 	let chain: Ledger = ledger
 		.iter()
 		.filter(|(_, amount)| **amount > 0)
 		.map(|(key, amount)| (*key, *amount))
 		.collect();
-	let core: Ledger = engine
-		.balances()
-		.iter()
-		.map(|(key, balance)| (*key, balance.total().expect("fits")))
-		.collect();
 	assert_eq!(
-		chain, core,
-		"the chain's Ledger and the engine's balances differ"
+		chain,
+		totals(fused),
+		"the chain's Ledger and the totals differ"
 	);
 }
 
-/// The engine, a settler that observes every record, and the simulated chain.
+/// `Fused::total` of every key that has any.
+fn totals(fused: &Fused) -> Ledger {
+	fused
+		.balances()
+		.map(|(account, asset, _, _)| {
+			let total = fused.total(&account, asset).expect("fits");
+			((account, asset), total)
+		})
+		.collect()
+}
+
+/// The fused exchange, a settler that observes every record, and the simulated chain.
 struct Sim {
 	driver: Driver,
 	settler: BatchBuilder,
@@ -228,7 +237,7 @@ impl Sim {
 	fn new() -> Self {
 		let mut sim = Self {
 			driver: Driver {
-				engine: Engine::default(),
+				fused: Fused::new(FillCap::default(), FeeInterval::default(), 20),
 			},
 			settler: BatchBuilder::new(0, 0, 0),
 			chain: Chain::default(),
@@ -268,7 +277,8 @@ impl Sim {
 		}
 		let mut outputs = self.journal(input);
 		// As the sequencer does: triggered stops run, one record each, before the next input.
-		while self.driver.engine.has_triggered() && self.driver.engine.mode() == EngineMode::Active
+		while self.driver.fused.has_triggered()
+			&& self.driver.fused.ledger().mode() == EngineMode::Active
 		{
 			outputs.extend(self.journal(Input::RunTriggeredStop));
 		}
@@ -277,10 +287,8 @@ impl Sim {
 
 	fn journal(&mut self, input: Input) -> Vec<Output> {
 		let record = self.driver.record(input);
-		let outputs = self.driver.engine.apply(&record).expect("record applies");
-		self.settler
-			.observe(&record, &outputs)
-			.expect("records are contiguous");
+		let outputs = self.driver.fused.apply(&record).expect("record applies");
+		observe(&mut self.settler, &record, &outputs).expect("records are contiguous");
 		outputs
 	}
 
@@ -291,7 +299,7 @@ impl Sim {
 		let batches = self.settler.build(LIMITS).expect("records fit");
 		let mut payouts = Vec::new();
 		for batch in &batches {
-			payouts.extend(self.chain.settle(batch, &self.driver.engine));
+			payouts.extend(self.chain.settle(batch, &self.driver.fused));
 			self.settler
 				.settled(batch.batch_id, batch.seq_end)
 				.expect("the chain settled observed records");
@@ -310,14 +318,14 @@ impl Sim {
 	}
 
 	/// Settling everything pending now, with every payout succeeding, must leave the
-	/// simulated `Ledger` equal to the engine's balances: the engine debits a payout when it
+	/// simulated `Ledger` equal to `Fused::total`: the ledger debits a payout when it
 	/// answers, the chain when it settles the answer.
 	fn assert_ledger_in_step(&self) {
 		let mut chain = self.chain.clone();
 		for batch in self.settler.build(LIMITS).expect("records fit") {
-			chain.settle(&batch, &self.driver.engine);
+			chain.settle(&batch, &self.driver.fused);
 		}
-		assert_ledger_matches(&chain.ledger, &self.driver.engine);
+		assert_ledger_matches(&chain.ledger, &self.driver.fused);
 	}
 }
 
@@ -352,9 +360,9 @@ proptest! {
 					signer: Signer::Account,
 				})),
 				Op::Amend { pick, price, qty } => {
-					let engine = &sim.driver.engine;
-					let open = engine.open_orders().count();
-					let target = (open > 0).then(|| engine.open_orders().nth(pick % open)).flatten().copied();
+					let matcher = sim.driver.fused.matcher();
+					let open = matcher.open_orders().count();
+					let target = (open > 0).then(|| matcher.open_orders().nth(pick % open)).flatten().copied();
 					let amend = match target {
 						Some(order) => Amend {
 							account: order.account,
@@ -380,7 +388,7 @@ proptest! {
 					sim.step(Input::Amend(amend))
 				}
 				Op::Stop { account, side, market_stop, away, over, qty } => {
-					let reference = sim.driver.engine.market(0).expect("listed").reference_price_ticks;
+					let reference = sim.driver.fused.matcher().market(0).expect("listed").reference_price_ticks;
 					let trigger_ticks = match side {
 						Side::Buy => reference + away,
 						Side::Sell => reference.saturating_sub(away),
@@ -399,9 +407,9 @@ proptest! {
 					}))
 				}
 				Op::CancelStop { pick, by_nonce } => {
-					let engine = &sim.driver.engine;
-					let open = engine.open_stops().count();
-					let target = (open > 0).then(|| engine.open_stops().nth(pick % open)).flatten().copied();
+					let matcher = sim.driver.fused.matcher();
+					let open = matcher.open_stops().count();
+					let target = (open > 0).then(|| matcher.open_stops().nth(pick % open)).flatten().copied();
 					let cancel = match target {
 						Some(stop) => CancelOrder {
 							account: stop.account,
@@ -434,14 +442,16 @@ proptest! {
 					*expected.get_mut(&asset).unwrap() -= paid;
 				}
 			}
-			for (asset, total) in &expected {
-				prop_assert_eq!(sim.driver.engine.balances().total_of(*asset), Some(*total));
+			let mut found = BTreeMap::from([(BASE, 0), (QUOTE, 0)]);
+			for ((_, asset), total) in totals(&sim.driver.fused) {
+				*found.get_mut(&asset).unwrap() += total;
 			}
-			assert_locks_match_orders(&sim.driver.engine);
+			prop_assert_eq!(&found, &expected);
+			assert_locks_match_orders(&sim.driver.fused);
 			sim.assert_ledger_in_step();
 		}
-		// Settle the rest for real: the chain's `Ledger` now equals the engine's balances.
+		// Settle the rest for real: the chain's `Ledger` now equals `Fused::total`.
 		sim.settle(0);
-		assert_ledger_matches(&sim.chain.ledger, &sim.driver.engine);
+		assert_ledger_matches(&sim.chain.ledger, &sim.driver.fused);
 	}
 }

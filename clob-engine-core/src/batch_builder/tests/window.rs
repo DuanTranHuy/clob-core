@@ -14,7 +14,7 @@ fn observe_spec(builder: &mut BatchBuilder, seq: Seq, spec: &Spec, epoch: &mut E
 		*epoch += 1;
 		outputs.push(Output::EpochReset { epoch: *epoch });
 	}
-	builder.observe(&record(seq), &outputs).unwrap();
+	builder.observe_leaf(seq, leaf(seq), &outputs).unwrap();
 }
 
 /// `window` must answer what `build_from` answers, cut to `max` batches.
@@ -50,7 +50,7 @@ fn spread(builder: &mut BatchBuilder, first: Seq, count: u64) {
 		let maker = (seq % 100) as u8 + 10;
 		let taker = ((seq / 100) % 100) as u8 + 120;
 		builder
-			.observe(&record(seq), &[Output::Fill(fill(maker, taker, 1))])
+			.observe_leaf(seq, leaf(seq), &[Output::Fill(fill(maker, taker, 1))])
 			.unwrap();
 	}
 }
@@ -102,9 +102,9 @@ fn window_keeps_the_start_errors() {
 #[test]
 fn window_reports_a_record_too_large_like_build_from() {
 	let mut builder = BatchBuilder::new(0, 0, 0);
-	builder.observe(&record(1), &[]).unwrap();
+	builder.observe_leaf(1, leaf(1), &[]).unwrap();
 	builder
-		.observe(&record(2), &[Output::Fill(fill(1, 2, 1))])
+		.observe_leaf(2, leaf(2), &[Output::Fill(fill(1, 2, 1))])
 		.unwrap();
 	let tiny = BatchLimits {
 		max_deltas: 5,
@@ -204,15 +204,15 @@ fn an_epoch_reset_moves_the_cuts() {
 	let mut builder = BatchBuilder::new(0, 0, 0);
 	for (seq, (maker, taker)) in (1u64..).zip([(1, 2), (3, 4), (5, 6)]) {
 		builder
-			.observe(&record(seq), &[Output::Fill(fill(maker, taker, 1))])
+			.observe_leaf(seq, leaf(seq), &[Output::Fill(fill(maker, taker, 1))])
 			.unwrap();
 	}
 	assert_eq!(assert_matches(&mut builder, 1, 1, limits, 2).len(), 2);
 	builder
-		.observe(&record(4), &[Output::EpochReset { epoch: 1 }])
+		.observe_leaf(4, leaf(4), &[Output::EpochReset { epoch: 1 }])
 		.unwrap();
 	builder
-		.observe(&record(5), &[Output::Fill(fill(1, 2, 1))])
+		.observe_leaf(5, leaf(5), &[Output::Fill(fill(1, 2, 1))])
 		.unwrap();
 	let after = assert_matches(&mut builder, 1, 1, limits, 2);
 	assert_eq!(after.len(), 1);
@@ -286,7 +286,7 @@ fn window_cost_over_a_large_backlog() {
 				..fill(1, 2, 1)
 			};
 			builder
-				.observe(&record(seq), &[Output::Fill(trade)])
+				.observe_leaf(seq, leaf(seq), &[Output::Fill(trade)])
 				.unwrap();
 		}
 		let started = Instant::now();

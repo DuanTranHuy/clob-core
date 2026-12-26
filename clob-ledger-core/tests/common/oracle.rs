@@ -33,18 +33,23 @@ impl Oracle {
 
 	/// `apply` without the outputs about skipped accounts.
 	pub fn apply_except(&mut self, record: &Record, skips: &Skips) -> Result<String, String> {
-		let bytes = record.encode();
-		let unread = &mut &bytes[..];
-		let record = v02::Record::decode(unread).expect("0.2.1 reads the record");
-		assert!(unread.is_empty(), "0.2.1 left bytes of the record unread");
-		let before = self.engine.clone();
-		match self.engine.apply(&record) {
-			Ok(outputs) => Ok(skips.text(&outputs)),
-			Err(error) => {
-				self.engine = before;
-				Err(format!("{error:?}"))
-			}
+		self.run(&read(record)).map(|outputs| skips.text(&outputs))
+	}
+
+	/// Applies `record` and, unless it is refused, shows it to `builder`.
+	pub fn apply_and_observe(&mut self, record: &Record, builder: &mut v02::BatchBuilder) {
+		let record = read(record);
+		if let Ok(outputs) = self.run(&record) {
+			builder.observe(&record, &outputs).expect("in order");
 		}
+	}
+
+	fn run(&mut self, record: &v02::Record) -> Result<Vec<v02::Output>, String> {
+		let before = self.engine.clone();
+		self.engine.apply(record).map_err(|error| {
+			self.engine = before;
+			format!("{error:?}")
+		})
 	}
 
 	/// Whether a fill reached the trigger of a stop, which now waits to run.
@@ -153,6 +158,15 @@ impl Oracle {
 			})
 			.collect()
 	}
+}
+
+/// The record as 0.2.1 reads it.
+fn read(record: &Record) -> v02::Record {
+	let bytes = record.encode();
+	let unread = &mut &bytes[..];
+	let record = v02::Record::decode(unread).expect("0.2.1 reads the record");
+	assert!(unread.is_empty(), "0.2.1 left bytes of the record unread");
+	record
 }
 
 /// `value` as the type of the same name on the other side.

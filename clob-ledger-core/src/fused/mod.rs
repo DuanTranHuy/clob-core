@@ -2,8 +2,11 @@
 //! ledger, the matcher, and the ledger again in one step, so nothing is ever in transit
 //! between records.
 
+mod batches;
 #[cfg(test)]
 mod tests;
+
+pub use batches::observe;
 
 use crate::{Input, Ledger, LedgerConfig, LedgerError, Outbound, Record, Returns, Routes, Step};
 use clob_engine_core::{

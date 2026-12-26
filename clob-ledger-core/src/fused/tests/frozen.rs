@@ -47,7 +47,7 @@ fn trade_at(h: &mut Harness, price_ticks: u64, nonce: u64) {
 }
 
 /// 0.2.1 also cancelled what locked the asset. Here that waits for the epoch reset, which drops
-/// it anyway.
+/// it anyway, a stop that was already triggered included.
 #[test]
 fn emergency_withdraw_needs_frozen_and_zeroes_only_the_free_balance() {
 	let mut h = Harness::listed();
@@ -62,6 +62,12 @@ fn emergency_withdraw_needs_frozen_and_zeroes_only_the_free_balance() {
 		&mut h,
 		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 3),
 	);
+	let queued = placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Limit, 52, 53, 1, 4),
+	);
+	trade_at(&mut h, 52, 1);
+	assert!(h.fused.is_triggered(queued));
 	assert_eq!(
 		h.try_apply(emergency(1, QUOTE)),
 		Err(LedgerError::NotFrozen.into())
@@ -74,16 +80,21 @@ fn emergency_withdraw_needs_frozen_and_zeroes_only_the_free_balance() {
 		Err(LedgerError::NotFrozen.into())
 	);
 	h.freeze();
-	assert_eq!(h.has(1, QUOTE), (3_000 - 480 - 560, 480 + 560));
+	assert_eq!(h.has(1, QUOTE), (3_000 - 1_570, 480 + 560 + 530));
 	assert_eq!(h.apply(emergency(1, QUOTE)), []);
-	assert_eq!(h.has(1, QUOTE), (0, 480 + 560));
+	assert_eq!(h.has(1, QUOTE), (0, 1_570));
 	assert_eq!(h.has(1, BASE), (400, 100));
 	assert_eq!(h.has(2, QUOTE), (70, 0));
 	assert_eq!(h.open_ids(), [buy, sell]);
 	assert!(h.fused.stop(waits).is_some());
-	assert_eq!(h.fused.ledger().open_legs(&acct(1), 0), 3);
+	// The triggered stop still waits, and a turn does not run it.
+	assert_eq!(h.apply(Input::RunTriggeredStop), []);
+	assert!(h.fused.is_triggered(queued));
+	assert_eq!(h.fused.triggered_len(), 1);
+	assert_eq!(h.fused.ledger().open_legs(&acct(1), 0), 4);
 	// Again, with nothing left.
 	assert_eq!(h.apply(emergency(1, QUOTE)), []);
+	assert_eq!(h.has(1, QUOTE), (0, 1_570));
 	h.apply(Input::Unfrozen {
 		epoch: 1,
 		ledger: vec![(acct(1), BASE, 500), (acct(2), QUOTE, 70)],
@@ -94,6 +105,53 @@ fn emergency_withdraw_needs_frozen_and_zeroes_only_the_free_balance() {
 		"the reset takes what the orders held"
 	);
 	assert_eq!(h.fused.ledger().open_legs(&acct(1), 0), 0);
+}
+
+/// A cancel frees what an order held although the chain paid that money out, and a request then
+/// gets some of it. Neither outlives the freeze.
+#[test]
+fn what_a_cancel_frees_after_an_emergency_withdrawal_ends_with_the_epoch() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 3_000);
+	h.deposit(acct(1), BASE, 500);
+	h.deposit(acct(2), QUOTE, 70);
+	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
+	h.freeze();
+	h.apply(emergency(1, QUOTE));
+	assert_eq!(h.has(1, QUOTE), (0, 500));
+	let outputs = h.apply(Input::CancelOrder(CancelOrder {
+		account: acct(1),
+		market: 0,
+		target: CancelTarget::Nonce(1),
+		signer: Signer::Account,
+	}));
+	assert!(matches!(
+		outputs.as_slice(),
+		[Output::OrderCancelled { .. }]
+	));
+	assert_eq!(h.has(1, QUOTE), (500, 0));
+	let outputs = h.apply(Input::WithdrawRequested {
+		id: 9,
+		who: acct(1),
+		asset: QUOTE,
+		amount: 200,
+	});
+	assert!(matches!(
+		outputs.as_slice(),
+		[Output::WithdrawAnswered { paid: 200, .. }]
+	));
+	assert!(h.fused.ledger().payout(9).is_some());
+	assert_eq!(h.has(1, QUOTE), (300, 0));
+	h.apply(Input::Unfrozen {
+		epoch: 1,
+		ledger: vec![(acct(1), BASE, 500), (acct(2), QUOTE, 70)],
+	});
+	assert_eq!(
+		h.all(),
+		[(acct(1), BASE, 500, 0), (acct(2), QUOTE, 70, 0)],
+		"exactly the chain's entries"
+	);
+	assert_eq!(h.fused.ledger().payout(9), None);
 }
 
 #[test]

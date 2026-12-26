@@ -6,10 +6,11 @@
 mod common;
 
 use clob_engine_core::{
-	lock::stop_lock, AccountId, FeeInterval, FillCap, Output, PlaceStop, RejectReason, Side,
-	Signer, StopKind,
+	lock::stop_lock, AccountId, BatchBuilder, BatchLimits, FeeInterval, FillCap, Output, PlaceStop,
+	RejectReason, Side, Signer, StopKind,
 };
-use clob_ledger_core::{Fused, FusedError, Input, Payout, Record, RevokeAgent};
+use clob_engine_core_v02 as v02;
+use clob_ledger_core::{observe, Fused, FusedError, Input, Payout, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
 use common::{
 	acct, assert_locks_match_orders, config, market_created,
@@ -24,6 +25,7 @@ use common::{
 	FEES, QUOTE, TREASURY,
 };
 use proptest::prelude::*;
+use scale_codec::Encode;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Random journals per property.
@@ -159,8 +161,8 @@ fn check_triggered(
 	Ok(())
 }
 
-/// Checks that the same payouts are open on both sides, and that nothing waits: the release is
-/// part of the record that asked for it.
+/// Checks that the same payouts are open on both sides, but for the skipped requests, and that no
+/// request at all waits: the release is part of the record that asked for it.
 fn check_withdrawals(
 	fused: &Fused,
 	oracle: &Oracle,
@@ -168,10 +170,12 @@ fn check_withdrawals(
 	skips: &Skips,
 	record: &Record,
 ) -> Result<(), TestCaseError> {
-	for id in requests.iter().filter(|id| !skips.request(**id)) {
-		let ours = fused.ledger().payout(*id).copied();
-		prop_assert_eq!(ours, oracle.payout(*id), "{} after {:?}", id, record);
+	for id in requests {
 		prop_assert_eq!(fused.ledger().waiting(*id), None, "after {:?}", record);
+		if !skips.request(*id) {
+			let ours = fused.ledger().payout(*id).copied();
+			prop_assert_eq!(ours, oracle.payout(*id), "{} after {:?}", id, record);
+		}
 	}
 	Ok(())
 }
@@ -250,6 +254,54 @@ fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(
 			record
 		);
 		Ok(answer.is_ok())
+	})
+}
+
+/// Builds batches from both sides of `case` and compares them after every record. The chain
+/// settles what is pending every `SETTLE_EVERY` records, so a new epoch finds records that it has
+/// not settled. After an emergency withdrawal nothing is compared until that epoch ([`Skips`]).
+fn compare_batches(case: &Case) -> Result<(), TestCaseError> {
+	const SETTLE_EVERY: u64 = 7;
+	let mut fused = new_fused(case);
+	let mut oracle = Oracle::new(case.fill_cap);
+	let mut ours = BatchBuilder::new(0, 0, 0);
+	let mut theirs = v02::BatchBuilder::new(0, 0, 0);
+	let mut skips = Skips::default();
+	let mut last_batch_id = 0;
+	case.play(|record| {
+		oracle.apply_and_observe(record, &mut theirs);
+		let Ok(outputs) = apply(&mut fused, record)? else {
+			return Ok(false);
+		};
+		skips.note(record);
+		prop_assert_eq!(observe(&mut ours, record, &outputs), Ok(()));
+		prop_assert_eq!(ours.pending(), theirs.pending(), "after {:?}", record);
+		if skips.is_empty() {
+			let built = ours.build(BatchLimits {
+				max_deltas: 24,
+				max_withdrawals: 2,
+			});
+			let expected = theirs.build(v02::BatchLimits {
+				max_deltas: 24,
+				max_withdrawals: 2,
+			});
+			prop_assert_eq!(
+				built
+					.map(|batches| batches.encode())
+					.map_err(|error| format!("{error:?}")),
+				expected
+					.map(|batches| batches.encode())
+					.map_err(|error| format!("{error:?}")),
+				"after {:?}",
+				record
+			);
+		}
+		if record.seq % SETTLE_EVERY == 0 {
+			last_batch_id += 1;
+			prop_assert_eq!(ours.settled(last_batch_id, record.seq), Ok(()));
+			prop_assert!(theirs.settled(last_batch_id, record.seq).is_ok());
+		}
+		Ok(true)
 	})
 }
 
@@ -446,6 +498,18 @@ proptest! {
 	) {
 		compare(&case, |_, _| true)?;
 		compare(&prompt, |ours, theirs| ours == theirs)?;
+	}
+
+	/// The batches of a fused run are 0.2.1's byte for byte: same leaves, fills, answers, and epoch.
+	#[test]
+	fn batches_match_v02(
+		case in any_case(),
+		withdraw in withdraw_case(),
+		epoch in epoch_case(),
+	) {
+		for case in [&case, &withdraw, &epoch] {
+			compare_batches(case)?;
+		}
 	}
 
 	#[test]
