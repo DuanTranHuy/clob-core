@@ -4,7 +4,12 @@
 
 use super::*;
 use crate::{decode_fused_snapshot, encode_fused_snapshot};
-use clob_engine_core::{CancelOrder, CancelTarget, MatcherRecord, Source};
+use clob_engine_core::{
+	encode_matcher_snapshot, frame, Balances, CancelOrder, CancelTarget, GroupId, Market,
+	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+};
+use scale_codec::{Decode, Encode};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `fused` after a snapshot, with the configuration every harness has.
 pub(super) fn restored(fused: &Fused) -> Fused {
@@ -149,6 +154,72 @@ fn halves_that_disagree_are_refused() {
 	assert_eq!(
 		decode(&encode_fused_snapshot(&behind), seq),
 		Err("taken at another seq")
+	);
+}
+
+/// The stored fields of a [`Matcher`](clob_engine_core::Matcher), in order. The fields are
+/// private there, so a test that breaks one goes through the bytes.
+#[derive(Encode, Decode)]
+struct MatcherFields {
+	last_seq: Seq,
+	last_timestamp: Timestamp,
+	mode: EngineMode,
+	fee_account: Option<AccountId>,
+	markets: BTreeMap<MarketId, Market>,
+	pool: (Balances, BTreeMap<(AccountId, AssetKind), u128>),
+	orders: BTreeMap<OrderId, Order>,
+	by_account: BTreeSet<(AccountId, OrderId)>,
+	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	applied: BTreeMap<GroupId, Seq>,
+	stops: BTreeMap<OrderId, Stop>,
+	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
+	triggered: Vec<OrderId>,
+}
+
+/// Both halves and every index are consistent but for one id: account 2's stop has that of
+/// account 1's order. Running the stop would lose the order.
+#[test]
+fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
+	let mut h = with_an_order();
+	let shared = h.open_ids()[0];
+	h.deposit(acct(2), QUOTE, 1_000);
+	let from = h.next_seq();
+	h.apply(Input::PlaceStop(PlaceStop {
+		account: acct(2),
+		market: 0,
+		side: Side::Buy,
+		kind: StopKind::Limit,
+		trigger_ticks: 52,
+		price_ticks: 52,
+		qty_lots: 1,
+		nonce: 1,
+		expiry: u64::MAX,
+		signer: Signer::Account,
+	}));
+	let seq = h.fused.ledger().last_seq();
+	let good = encode_fused_snapshot(&h.fused);
+	let matcher = encode_matcher_snapshot(h.fused.matcher());
+	let other_half = &good[..good.len() - matcher.len()];
+	let with = |fields: &MatcherFields| {
+		let framed = frame::encode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, seq, fields);
+		[other_half, &framed].concat()
+	};
+
+	let state = h.fused.matcher().encode();
+	let mut fields = MatcherFields::decode(&mut &state[..]).expect("the fields");
+	assert_eq!(with(&fields), good);
+	let stop = fields.stops.remove(&from).expect("the stop");
+	fields.stops.insert(shared, Stop { id: shared, ..stop });
+	fields.by_account.remove(&(acct(2), from));
+	fields.by_account.insert((acct(2), shared));
+	fields.by_nonce.insert((acct(2), 1), shared);
+	fields.stops_by_trigger.clear();
+	fields
+		.stops_by_trigger
+		.insert((0, Side::Buy, 52, shared), ());
+	assert_eq!(
+		decode(&with(&fields), seq),
+		Err("the state does not decode")
 	);
 }
 

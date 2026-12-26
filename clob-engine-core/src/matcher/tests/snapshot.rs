@@ -70,7 +70,59 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 	fn market(m: &mut Matcher) -> &mut crate::Market {
 		m.markets.get_mut(&0).unwrap()
 	}
-	let faults: [(&str, &str, Fault); 24] = [
+	/// Gives the queued stop another id, in every index.
+	fn rename_queued(m: &mut Matcher, from: OrderId, to: OrderId) {
+		let stop = crate::Stop {
+			id: to,
+			..m.stops.remove(&from).unwrap()
+		};
+		m.stops.insert(to, stop);
+		m.by_account.remove(&(stop.account, from));
+		m.by_account.insert((stop.account, to));
+		m.by_nonce.insert((stop.account, stop.nonce), to);
+		assert!(m.triggered.remove(from));
+		m.triggered.push_back(to);
+	}
+	let faults: [(&str, &str, Fault); 28] = [
+		(
+			"one id for an order and a stop of two accounts",
+			"an order and a stop share an id",
+			|m, [bid, .., queued]| rename_queued(m, queued, bid),
+		),
+		(
+			"one id for an order and a stop of one account",
+			"an order and a stop share an id",
+			|m, [bid, .., queued]| {
+				let owner = m.stops[&queued].account;
+				let maker = order(m, bid).account;
+				m.by_account.remove(&(maker, bid));
+				order(m, bid).account = owner;
+				order(m, bid).nonce = 9;
+				rename_queued(m, queued, bid);
+			},
+		),
+		(
+			"stop lock overflows",
+			"the lock of a stop overflows",
+			|m, [.., queued]| {
+				let stop = m.stops.get_mut(&queued).unwrap();
+				stop.price_ticks = u64::MAX;
+				stop.qty_lots = u64::MAX;
+			},
+		),
+		(
+			"locks of one account overflow",
+			"the locks overflow",
+			|m, [bid, .., queued]| {
+				let stop = m.stops.get_mut(&queued).unwrap();
+				stop.kind = StopKind::Market;
+				stop.price_ticks = 0;
+				stop.locked = u128::MAX;
+				let owner = stop.account;
+				order(m, bid).account = owner;
+				order(m, bid).nonce = 9;
+			},
+		),
 		(
 			"price 0",
 			"a market has an invalid config or price",

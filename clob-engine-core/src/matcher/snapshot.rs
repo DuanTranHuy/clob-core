@@ -60,9 +60,7 @@ impl Implied {
 		(account, id, nonce): (AccountId, OrderId, u64),
 		(asset, amount): (AssetKind, u128),
 	) -> Result<(), &'static str> {
-		if !self.by_account.insert((account, id)) {
-			return Err("an order and a stop share an id");
-		}
+		self.by_account.insert((account, id));
 		if self.by_nonce.insert((account, nonce), id).is_some() {
 			return Err("two orders or stops of an account share a nonce");
 		}
@@ -146,6 +144,10 @@ impl Matcher {
 
 	fn check_stops(&self, implied: &mut Implied) -> Result<(), &'static str> {
 		for (id, stop) in &self.stops {
+			// Whoever owns the two: the stop would replace the order when it runs and rests.
+			if self.orders.contains_key(id) {
+				return Err("an order and a stop share an id");
+			}
 			let priced = (stop.kind == StopKind::Limit) == (stop.price_ticks > 0);
 			let placed = *id == stop.id && *id <= self.last_seq;
 			if !placed || !priced || stop.trigger_ticks == 0 || stop.qty_lots == 0 {
