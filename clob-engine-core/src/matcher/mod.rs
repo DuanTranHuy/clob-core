@@ -13,6 +13,7 @@ mod orders;
 mod place;
 mod pool;
 mod release;
+mod snapshot;
 mod stops;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ pub use fees::FeeInterval;
 use legs::LegTally;
 use pool::Pool;
 use scale_codec::{Decode, Encode};
+pub use snapshot::{decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_VERSION};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One record of a matcher's journal.
@@ -327,6 +329,21 @@ impl Matcher {
 	/// The seq of the last applied record; 0 before the first.
 	pub fn last_seq(&self) -> Seq {
 		self.last_seq
+	}
+
+	/// The timestamp of the last applied record; 0 before the first.
+	pub fn last_timestamp(&self) -> Timestamp {
+		self.last_timestamp
+	}
+
+	/// The exchange mode, as the chain last reported it.
+	pub fn mode(&self) -> EngineMode {
+		self.mode
+	}
+
+	/// The account that fees of later fills go to; `None` before `FeeAccountSet`.
+	pub fn fee_account(&self) -> Option<AccountId> {
+		self.fee_account
 	}
 
 	/// The sender's seq of the last message applied from group `from`; 0 before the first.

@@ -15,6 +15,7 @@ mod messages;
 mod open_counts;
 mod place;
 mod release;
+mod snapshot;
 mod stops;
 mod stops_cancel;
 mod stops_lifecycle;
@@ -217,7 +218,7 @@ impl Harness {
 	/// Every record any test applies also checks what holds after each record: a refused one
 	/// changed nothing; an applied one left nothing free, its returns are in order and bring
 	/// the money and the open legs of the ledger's side up to date, and fees leave when they
-	/// are due. A new epoch leaves no money at all.
+	/// are due. A new epoch leaves no money at all. A snapshot gives the same matcher back.
 	fn try_apply(&mut self, input: MatcherInput) -> Result<Applied, MatcherError> {
 		let record = MatcherRecord {
 			seq: self.seq + 1,
@@ -232,6 +233,10 @@ impl Harness {
 		self.matcher.assert_open_counts();
 		self.matcher.assert_stop_indexes();
 		assert_eq!(self.matcher.legs, Default::default());
+		// Each check walks the whole state, so a few tests with hundreds of orders go without.
+		if self.matcher.by_account.len() <= 32 {
+			assert_eq!(snapshot::restored(&self.matcher), self.matcher);
+		}
 		if let MatcherInput::Unfrozen { .. } = record.input {
 			// The ledger forgets its open legs in the same way.
 			self.legs.clear();

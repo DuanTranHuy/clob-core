@@ -6,7 +6,7 @@ use super::{
 	*,
 };
 use crate::ApproveAgent;
-use clob_engine_core::{quote_units, AgentId, Amend, Balance, OrderId};
+use clob_engine_core::{quote_units, AgentId, Amend, Balance, Fill, OrderId};
 
 /// Market 0 (reference 50, band 10%); accounts 1 to 3 hold plenty of both assets.
 fn funded() -> Harness {
@@ -278,4 +278,32 @@ fn a_quote_lock_that_does_not_fit_matters_only_to_a_buy() {
 	);
 	assert_eq!(resting(&h, buy), Some((40, 1)));
 	assert_eq!(h.balance(acct(2), QUOTE), before);
+}
+
+fn makers(outputs: &[Output]) -> Vec<(OrderId, u64)> {
+	outputs
+		.iter()
+		.filter_map(|o| match o {
+			Output::Fill(Fill {
+				maker_order,
+				qty_lots,
+				..
+			}) => Some((*maker_order, *qty_lots)),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn amended_book_survives_a_snapshot() {
+	let mut h = funded();
+	let first = placed(&mut h, limit(acct(1), Side::Sell, 50, 2, 1));
+	let second = placed(&mut h, limit(acct(2), Side::Sell, 50, 2, 1));
+	h.amend(amend(acct(1), 1, 50, 4, 2));
+
+	let restored = super::snapshot::restored(&h.fused);
+	assert_eq!(restored, h.fused);
+	h.fused = restored;
+	let taken = h.place(limit(acct(3), Side::Buy, 50, 3, 1));
+	assert_eq!(makers(&taken), vec![(second, 2), (first, 1)]);
 }

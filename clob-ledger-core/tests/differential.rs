@@ -10,7 +10,10 @@ use clob_engine_core::{
 	RejectReason, Side, Signer, StopKind,
 };
 use clob_engine_core_v02 as v02;
-use clob_ledger_core::{observe, Fused, FusedError, Input, Payout, Record, RevokeAgent};
+use clob_ledger_core::{
+	decode_fused_snapshot, encode_fused_snapshot, observe, Fused, FusedError, Input, Payout,
+	Record, RevokeAgent,
+};
 use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
 use common::{
 	acct, assert_locks_match_orders, config, market_created,
@@ -30,16 +33,32 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Random journals per property.
 const CASES: u32 = 256;
+/// Every this many records [`compare`] goes on from a snapshot. The journals are random, so the
+/// states it falls on are too.
+const RESTORE_EVERY: u64 = 7;
+/// `withdraw_blocks` of every run.
+const WITHDRAW_BLOCKS: u32 = 20;
 
 /// `(free, held)` by account and asset.
 type Balances = BTreeMap<(AccountId, AssetKind), (u128, u128)>;
 
-fn new_fused(case: &Case) -> Fused {
-	Fused::new(
+fn settings(case: &Case) -> (FillCap, FeeInterval) {
+	(
 		FillCap::new(case.fill_cap).expect("a valid cap"),
 		FeeInterval::new(case.fee_interval_ms).expect("a valid interval"),
-		20,
 	)
+}
+
+fn new_fused(case: &Case) -> Fused {
+	let (cap, interval) = settings(case);
+	Fused::new(cap, interval, WITHDRAW_BLOCKS)
+}
+
+/// `fused` read back from a snapshot.
+fn restored(case: &Case, fused: &Fused) -> Result<Fused, TestCaseError> {
+	let (bytes, seq) = (encode_fused_snapshot(fused), fused.ledger().last_seq());
+	let (cap, interval) = settings(case);
+	decode_fused_snapshot(&bytes, seq, cap, interval, WITHDRAW_BLOCKS).map_err(TestCaseError::fail)
 }
 
 fn balances(fused: &Fused) -> Balances {
@@ -197,7 +216,8 @@ fn apply(fused: &mut Fused, record: &Record) -> Result<Result<Vec<Output>, Strin
 }
 
 /// Runs both sides and compares answers and totals after every record, but for what an emergency
-/// withdrawal lets differ until the next epoch ([`Skips`]). `also` compares the
+/// withdrawal lets differ until the next epoch ([`Skips`]). Now and then our side goes on from a
+/// snapshot. `also` compares the
 /// balances further, ours first.
 fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(), TestCaseError> {
 	let mut fused = new_fused(case);
@@ -253,6 +273,11 @@ fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(
 			theirs,
 			record
 		);
+		if record.seq % RESTORE_EVERY == 0 {
+			let copy = restored(case, &fused)?;
+			prop_assert!(copy == fused, "a snapshot after {:?}", record);
+			fused = copy;
+		}
 		Ok(answer.is_ok())
 	})
 }

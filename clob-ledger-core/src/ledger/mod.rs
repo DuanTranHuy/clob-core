@@ -3,6 +3,7 @@
 
 mod agents;
 mod chain;
+mod decode;
 mod frozen;
 pub(crate) mod nonces;
 mod orders;

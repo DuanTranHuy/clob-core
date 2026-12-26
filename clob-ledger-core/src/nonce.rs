@@ -49,13 +49,16 @@ impl NonceWindow {
 	}
 }
 
-/// Refuses nonces that are not strictly ascending: `Encode` never writes them, and the
-/// lookups above rely on the order.
+/// Refuses what no ledger stores: nonces that are not strictly ascending, which the lookups above
+/// rely on, more than the window holds, or none at all.
 impl Decode for NonceWindow {
 	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
 		let used = Vec::<u64>::decode(input)?;
 		if !used.is_sorted_by(|a, b| a < b) {
 			return Err("a nonce window is not strictly ascending".into());
+		}
+		if used.is_empty() || used.len() > NONCE_WINDOW {
+			return Err("a nonce window is empty or too long".into());
 		}
 		Ok(NonceWindow { used })
 	}
@@ -147,6 +150,15 @@ mod tests {
 		for bad in [vec![2u64, 1], vec![1, 1]] {
 			let bytes = bad.encode();
 			assert!(NonceWindow::decode(&mut &bytes[..]).is_err());
+		}
+	}
+
+	#[test]
+	fn decode_refuses_a_window_that_is_empty_or_too_long() {
+		let full = NONCE_WINDOW as u64;
+		for (len, good) in [(0, false), (1, true), (full, true), (full + 1, false)] {
+			let bytes = (0..len).collect::<Vec<u64>>().encode();
+			assert_eq!(NonceWindow::decode(&mut &bytes[..]).is_ok(), good, "{len}");
 		}
 	}
 

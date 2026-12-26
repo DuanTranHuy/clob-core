@@ -58,15 +58,26 @@ impl Fused {
 	/// change results, so replay a journal with the values it was written with.
 	pub fn new(fill_cap: FillCap, fee_interval: FeeInterval, withdraw_blocks: u32) -> Fused {
 		Fused {
-			ledger: Ledger::default().with_config(LedgerConfig {
-				id: LEDGER_GROUP,
-				routes: Routes::single(MATCHER_GROUP),
-				withdraw_blocks,
-			}),
+			ledger: Ledger::default().with_config(Fused::ledger_config(withdraw_blocks)),
 			matcher: Matcher::default()
 				.with_fill_cap(fill_cap)
 				.with_fee_interval(fee_interval),
 		}
+	}
+
+	/// How the ledger of a fused exchange is set up.
+	pub(crate) fn ledger_config(withdraw_blocks: u32) -> LedgerConfig {
+		LedgerConfig {
+			id: LEDGER_GROUP,
+			routes: Routes::single(MATCHER_GROUP),
+			withdraw_blocks,
+		}
+	}
+
+	/// Joins two halves read from a snapshot, already configured, if they belong together.
+	pub(crate) fn join(ledger: Ledger, matcher: Matcher) -> Result<Fused, &'static str> {
+		ledger.check_joined(LEDGER_GROUP, &matcher, MATCHER_GROUP)?;
+		Ok(Fused { ledger, matcher })
 	}
 
 	/// Applies one record: the ledger, then the matcher, then the matcher's returns. The

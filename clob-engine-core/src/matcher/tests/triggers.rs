@@ -2,6 +2,7 @@
 //! `MatcherInput::RunTriggeredStop` runs the head of the queue as an order.
 
 use super::{
+	snapshot::restored,
 	stops::{placed, stop},
 	*,
 };
@@ -451,7 +452,8 @@ fn run_triggered_on_empty_is_noop() {
 	assert_eq!(h.matcher.last_seq(), before.last_seq() + 1);
 }
 
-/// What a snapshot taken inside a cascade restores is not covered here.
+/// A matcher that is restored from a snapshot before every record, with stops in the queue too,
+/// answers as the one that never stopped.
 #[test]
 fn replay_determinism_with_cascade() {
 	let h = funded();
@@ -461,16 +463,21 @@ fn replay_determinism_with_cascade() {
 		.map(|(seq, sent)| message(seq, sent))
 		.chain(std::iter::repeat_n(MatcherInput::RunTriggeredStop, 4));
 	let (mut live, mut replay) = (h.matcher.clone(), h.matcher.clone());
+	let mut queued = 0;
 	for (seq, input) in (h.next_seq()..).zip(inputs) {
 		let record = MatcherRecord {
 			seq,
 			timestamp: h.now,
 			input,
 		};
+		replay = restored(&replay);
 		let applied = live.apply(&record).unwrap();
 		assert_eq!(replay.apply(&record).unwrap(), applied, "record {seq}");
+		assert_eq!(live, replay);
 		assert_eq!(live.state_hash(), replay.state_hash());
+		queued = queued.max(live.triggered_len());
 	}
+	assert_eq!(queued, 2, "a snapshot held a queue");
 	assert!(!live.has_triggered());
 	assert_eq!(live.open_orders().count(), 2);
 }

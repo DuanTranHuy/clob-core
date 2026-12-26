@@ -1,0 +1,176 @@
+//! Snapshots of a [`Matcher`]: its whole state after some record, as bytes, and what must hold
+//! of a state that is read back. [`frame`] has the layout.
+
+use super::Matcher;
+use crate::{
+	frame, lock::lock_of, snapshot::SNAPSHOT_MAGIC, AccountId, Book, FeeInterval, FillCap, OrderId,
+	Side, StopKind, TimeInForce,
+};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The version of the matcher snapshot format, which tracks the encoding of the matcher's state.
+/// Versions up to 7 held the engine of releases 0.1 and 0.2, accounts included. Bytes of any
+/// other version are refused, never skipped.
+pub const MATCHER_SNAPSHOT_VERSION: u32 = 8;
+
+/// Encodes a snapshot of `matcher` after record `matcher.last_seq()`. The fill cap and the fee
+/// interval are configuration and not in it.
+pub fn encode_matcher_snapshot(matcher: &Matcher) -> Vec<u8> {
+	frame::encode(
+		SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_VERSION,
+		matcher.last_seq,
+		matcher,
+	)
+}
+
+/// Decodes and checks a snapshot that must hold the state after record `seq`. Pass the fill cap
+/// and the fee interval the journal is written with: a snapshot cannot tell if they are wrong.
+/// The error names the first check that failed.
+pub fn decode_matcher_snapshot(
+	bytes: &[u8],
+	seq: Seq,
+	fill_cap: FillCap,
+	fee_interval: FeeInterval,
+) -> Result<Matcher, &'static str> {
+	let matcher: Matcher = frame::decode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, bytes, seq)?;
+	if matcher.last_seq != seq {
+		return Err("the state is at another seq");
+	}
+	Ok(matcher
+		.with_fill_cap(fill_cap)
+		.with_fee_interval(fee_interval))
+}
+
+/// The indexes and the locks that the orders and the stops of a matcher imply.
+#[derive(Default)]
+struct Implied {
+	books: BTreeMap<MarketId, Book>,
+	by_account: BTreeSet<(AccountId, OrderId)>,
+	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
+	locks: BTreeMap<(AccountId, AssetKind), u128>,
+}
+
+impl Implied {
+	/// Adds the order or stop `id`, which locks `amount` of `asset`.
+	fn open(
+		&mut self,
+		(account, id, nonce): (AccountId, OrderId, u64),
+		(asset, amount): (AssetKind, u128),
+	) -> Result<(), &'static str> {
+		if !self.by_account.insert((account, id)) {
+			return Err("an order and a stop share an id");
+		}
+		if self.by_nonce.insert((account, nonce), id).is_some() {
+			return Err("two orders or stops of an account share a nonce");
+		}
+		let lock = self.locks.entry((account, asset)).or_insert(0);
+		*lock = lock.checked_add(amount).ok_or("the locks overflow")?;
+		Ok(())
+	}
+}
+
+impl Matcher {
+	/// What every record leaves true and later ones rely on. Decoding refuses a state that
+	/// breaks any of it, since applying a record to it could fail or answer wrongly.
+	pub(super) fn check_state(&self) -> Result<(), &'static str> {
+		for market in self.markets.values() {
+			if !market.config.is_valid() || market.reference_price_ticks == 0 {
+				return Err("a market has an invalid config or price");
+			}
+		}
+		let mut implied = Implied {
+			books: self
+				.markets
+				.keys()
+				.map(|id| (*id, Book::default()))
+				.collect(),
+			..Implied::default()
+		};
+		self.check_orders(&mut implied)?;
+		self.check_stops(&mut implied)?;
+		if !implied
+			.books
+			.values()
+			.eq(self.markets.values().map(|market| &market.book))
+		{
+			return Err("the books do not hold exactly the orders");
+		}
+		if self.by_account != implied.by_account || self.by_nonce != implied.by_nonce {
+			return Err("an index does not list exactly the orders and stops");
+		}
+		if self.stops_by_trigger != implied.stops_by_trigger {
+			return Err("the trigger index does not list exactly the pending stops");
+		}
+		let locks = implied
+			.locks
+			.iter()
+			.map(|((account, asset), amount)| (*account, *asset, *amount));
+		if !self.pool.locks().eq(locks) {
+			return Err("the locked funds are not what the orders and stops lock");
+		}
+		Ok(())
+	}
+
+	fn listed(&self, market: MarketId) -> Result<&MarketConfig, &'static str> {
+		self.markets
+			.get(&market)
+			.map(|market| &market.config)
+			.ok_or("an order or a stop is in a market that is not listed")
+	}
+
+	fn check_orders(&self, implied: &mut Implied) -> Result<(), &'static str> {
+		for (id, order) in &self.orders {
+			// The id is the seq that placed the order, and the priority that seq or a later one.
+			let placed =
+				*id == order.id && *id <= order.priority && order.priority <= self.last_seq;
+			let can_rest = matches!(order.tif, TimeInForce::Gtc | TimeInForce::PostOnly);
+			if !placed || !can_rest || order.price_ticks == 0 || order.remaining_lots == 0 {
+				return Err("an order could not rest like this");
+			}
+			let config = self.listed(order.market)?;
+			let lock = lock_of(config, order.side, order.price_ticks, order.remaining_lots)
+				.ok_or("the lock of an order overflows")?;
+			implied.open((order.account, *id, order.nonce), lock)?;
+			implied.books.entry(order.market).or_default().insert(
+				order.side,
+				order.price_ticks,
+				order.priority,
+				*id,
+			);
+		}
+		Ok(())
+	}
+
+	fn check_stops(&self, implied: &mut Implied) -> Result<(), &'static str> {
+		for (id, stop) in &self.stops {
+			let priced = (stop.kind == StopKind::Limit) == (stop.price_ticks > 0);
+			let placed = *id == stop.id && *id <= self.last_seq;
+			if !placed || !priced || stop.trigger_ticks == 0 || stop.qty_lots == 0 {
+				return Err("a stop could not wait like this");
+			}
+			let config = self.listed(stop.market)?;
+			let (asset, lock) = lock_of(config, stop.side, stop.price_ticks, stop.qty_lots)
+				.ok_or("the lock of a stop overflows")?;
+			// A stop-market buy locks at the band of when it was placed, which nothing records.
+			let fits = match (stop.side, stop.kind) {
+				(Side::Buy, StopKind::Market) => stop.locked > 0,
+				_ => stop.locked == lock,
+			};
+			if !fits {
+				return Err("a stop does not lock what it needs");
+			}
+			implied.open((stop.account, *id, stop.nonce), (asset, stop.locked))?;
+			if !self.triggered.contains(*id) {
+				let key = (stop.market, stop.side, stop.trigger_ticks, *id);
+				implied.stops_by_trigger.insert(key, ());
+			}
+		}
+		if self.triggered.iter().any(|id| !self.stops.contains_key(id)) {
+			return Err("the triggered queue holds a stop that does not exist");
+		}
+		Ok(())
+	}
+}

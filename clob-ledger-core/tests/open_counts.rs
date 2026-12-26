@@ -1,6 +1,7 @@
 //! The open-order cap counter against a scan: after random sequences of every input that opens or
 //! closes an order or a stop, the matcher's counter and the ledger's open legs equal the scan, and
-//! the cap rejects exactly what the scan would have rejected.
+//! the cap rejects exactly what the scan would have rejected. The counter is not in a snapshot, so
+//! after every record one is taken and read back too.
 
 mod common;
 
@@ -9,7 +10,7 @@ use clob_engine_core::{
 	Matcher, OrderId, OrderKind, Output, PlaceOrder, PlaceStop, RejectReason, Side, Signer,
 	StopKind, TimeInForce,
 };
-use clob_ledger_core::{Fused, Input};
+use clob_ledger_core::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input};
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use common::{acct, config, Driver, BASE, FEES, QUOTE, TREASURY};
 use proptest::prelude::*;
@@ -181,6 +182,10 @@ fn check_counts(fused: &Fused) -> Result<(), TestCaseError> {
 			prop_assert_eq!(legs, open, "{:?} in market {}", account, market);
 		}
 	}
+	let (bytes, seq) = (encode_fused_snapshot(fused), fused.ledger().last_seq());
+	let (cap, interval) = (FillCap::default(), FeeInterval::default());
+	let decoded = decode_fused_snapshot(&bytes, seq, cap, interval, 20);
+	prop_assert_eq!(decoded.as_ref(), Ok(fused));
 	Ok(())
 }
 

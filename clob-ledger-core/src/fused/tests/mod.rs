@@ -4,6 +4,7 @@ mod cancel;
 mod frozen;
 mod huge_tick;
 mod place;
+mod snapshot;
 mod stops;
 mod withdraw;
 
@@ -126,13 +127,15 @@ impl Harness {
 		}
 	}
 
-	/// Every record the ledger refuses, in any test, must leave everything as it was.
+	/// Every record the ledger refuses, in any test, must leave everything as it was. After any
+	/// other, a snapshot gives the same exchange back.
 	fn try_apply(&mut self, input: Input) -> Result<Vec<Output>, FusedError> {
 		let record = self.record(input);
 		let before = self.fused.clone();
 		let outputs = self.fused.apply(&record).inspect_err(|_| {
 			assert_eq!(self.fused, before, "a refused record changes nothing");
 		})?;
+		assert_eq!(snapshot::restored(&self.fused), self.fused);
 		self.check_cancel_prediction(before, &record, &outputs);
 		self.seq += 1;
 		self.now += 1;

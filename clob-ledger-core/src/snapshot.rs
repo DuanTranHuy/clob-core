@@ -1,0 +1,98 @@
+//! Snapshots: the whole state after some record, as bytes. This module only encodes and checks;
+//! where the bytes are stored is the caller's business.
+//!
+//! A ledger's is one [`frame`]. A fused exchange's is
+//! `b"CLOBFUSE" | version: u32 LE | length of the ledger's: u64 LE | ledger's | matcher's`,
+//! where the two are the snapshots of the halves, each with its own checksum.
+
+use crate::{Fused, Ledger, LedgerConfig};
+use clob_engine_core::{
+	decode_matcher_snapshot, encode_matcher_snapshot, frame, FeeInterval, FillCap,
+};
+use clob_primitives::Seq;
+
+/// The first eight bytes of every encoded ledger snapshot.
+pub const LEDGER_SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBLEDG";
+/// The version of the ledger snapshot format, which tracks the encoding of the ledger's state.
+/// Bytes of any other version are refused, never skipped.
+pub const LEDGER_SNAPSHOT_VERSION: u32 = 1;
+/// The first eight bytes of every encoded fused snapshot.
+pub const FUSED_SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBFUSE";
+/// The version of the wrapper around the two halves of a fused snapshot. Each half carries the
+/// version of its own state.
+pub const FUSED_SNAPSHOT_VERSION: u32 = 1;
+
+/// Encodes a snapshot of `ledger` after record `ledger.last_seq()`. The [`LedgerConfig`] is not
+/// in it.
+pub fn encode_ledger_snapshot(ledger: &Ledger) -> Vec<u8> {
+	frame::encode(
+		LEDGER_SNAPSHOT_MAGIC,
+		LEDGER_SNAPSHOT_VERSION,
+		ledger.last_seq(),
+		ledger,
+	)
+}
+
+/// Decodes and checks a snapshot that must hold the state after record `seq`. Pass the
+/// configuration the journal is written with: a snapshot cannot tell if it is wrong. The error
+/// names the first check that failed.
+pub fn decode_ledger_snapshot(
+	bytes: &[u8],
+	seq: Seq,
+	config: LedgerConfig,
+) -> Result<Ledger, &'static str> {
+	let ledger: Ledger = frame::decode(LEDGER_SNAPSHOT_MAGIC, LEDGER_SNAPSHOT_VERSION, bytes, seq)?;
+	if ledger.last_seq() != seq {
+		return Err("the state is at another seq");
+	}
+	Ok(ledger.with_config(config))
+}
+
+/// Encodes a snapshot of `fused` after its last record. The arguments of [`Fused::new`] are
+/// configuration and not in it. Do not call it after [`Fused::apply`] failed: the halves may
+/// disagree.
+pub fn encode_fused_snapshot(fused: &Fused) -> Vec<u8> {
+	let ledger = encode_ledger_snapshot(fused.ledger());
+	let matcher = encode_matcher_snapshot(fused.matcher());
+	// A `usize` has at most 64 bits.
+	let ledger_len = (ledger.len() as u64).to_le_bytes();
+	[
+		&FUSED_SNAPSHOT_MAGIC[..],
+		&FUSED_SNAPSHOT_VERSION.to_le_bytes(),
+		&ledger_len,
+		&ledger,
+		&matcher,
+	]
+	.concat()
+}
+
+/// Decodes and checks a snapshot that must hold the state after record `seq`: both halves, and
+/// that they belong together. Pass the configuration the journal is written with, as to
+/// [`Fused::new`]: a snapshot cannot tell if it is wrong. The error names the first check that
+/// failed.
+pub fn decode_fused_snapshot(
+	bytes: &[u8],
+	seq: Seq,
+	fill_cap: FillCap,
+	fee_interval: FeeInterval,
+	withdraw_blocks: u32,
+) -> Result<Fused, &'static str> {
+	const SHORT: &str = "shorter than its header";
+	let (magic, rest) = bytes.split_first_chunk::<8>().ok_or(SHORT)?;
+	let (version, rest) = rest.split_first_chunk::<4>().ok_or(SHORT)?;
+	let (ledger_len, halves) = rest.split_first_chunk::<8>().ok_or(SHORT)?;
+	if *magic != FUSED_SNAPSHOT_MAGIC {
+		return Err("bad magic");
+	}
+	if u32::from_le_bytes(*version) != FUSED_SNAPSHOT_VERSION {
+		return Err("unknown version");
+	}
+	let (ledger, matcher) = usize::try_from(u64::from_le_bytes(*ledger_len))
+		.ok()
+		.and_then(|len| halves.split_at_checked(len))
+		.ok_or("shorter than its ledger")?;
+	Fused::join(
+		decode_ledger_snapshot(ledger, seq, Fused::ledger_config(withdraw_blocks))?,
+		decode_matcher_snapshot(matcher, seq, fill_cap, fee_interval)?,
+	)
+}

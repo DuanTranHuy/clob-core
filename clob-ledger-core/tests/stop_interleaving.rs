@@ -7,9 +7,9 @@
 //!   every record;
 //! - triggered stops run first in, first out, each at most once, and a stop that was
 //!   cancelled or rejected while queued never runs;
-//! - replaying the records from the start gives the same outputs and the same state.
-//!
-//! Not covered here: restoring a snapshot taken at any record, with the queue in it.
+//! - replaying the records from the start gives the same outputs and the same state, and so does
+//!   replaying the rest from a snapshot taken at any record, with stops in the queue if there
+//!   ever were any.
 
 mod common;
 
@@ -17,7 +17,7 @@ use clob_engine_core::{
 	AccountId, CancelAll, CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap, OrderId,
 	OrderKind, Output, PlaceOrder, PlaceStop, Side, Signer, StopKind, TimeInForce,
 };
-use clob_ledger_core::{Fused, Input, Record};
+use clob_ledger_core::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use common::{
 	acct, assert_locks_match_orders, config, market_created, Driver, BASE, FEES, QUOTE, TREASURY,
@@ -423,6 +423,7 @@ proptest! {
 	#[test]
 	fn any_interleaving_of_a_cascade_conserves_and_replays(
 		steps in prop::collection::vec(step(), 1..160),
+		cut in any::<prop::sample::Index>(),
 	) {
 		let mut run = Run::new();
 		// Every account starts funded, so stops are placed and cascades form early.
@@ -441,11 +442,29 @@ proptest! {
 
 		// Recovery: the journal from its first record.
 		let mut replayed = empty();
-		for (record, outputs) in &run.history {
+		let mut snapshots = Vec::new();
+		for (at, (record, outputs)) in run.history.iter().enumerate() {
 			let again = replayed.apply(record).expect("record replays");
 			prop_assert_eq!(&again, outputs, "{:?}", record);
+			let bytes = encode_fused_snapshot(&replayed);
+			snapshots.push((replayed.has_triggered(), at + 1, record.seq, bytes));
 		}
 		prop_assert_eq!(&replayed, run.fused());
 		prop_assert_eq!(replayed.state_hash(), run.fused().state_hash());
+
+		// Recovery from a snapshot, in the middle of a cascade if there was one.
+		if snapshots.iter().any(|(queued, ..)| *queued) {
+			snapshots.retain(|(queued, ..)| *queued);
+		}
+		let (queued, next, seq, bytes) = cut.get(&snapshots);
+		let (cap, interval) = (FillCap::default(), FeeInterval::default());
+		let mut restored = decode_fused_snapshot(bytes, *seq, cap, interval, 20).expect("decodes");
+		prop_assert_eq!(restored.has_triggered(), *queued);
+		for (record, outputs) in &run.history[*next..] {
+			let again = restored.apply(record).expect("record replays");
+			prop_assert_eq!(&again, outputs, "{:?}", record);
+		}
+		prop_assert_eq!(&restored, run.fused());
+		prop_assert_eq!(restored.state_hash(), run.fused().state_hash());
 	}
 }

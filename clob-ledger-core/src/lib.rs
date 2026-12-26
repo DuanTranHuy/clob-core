@@ -11,6 +11,11 @@
 //! as the [`LedgerConfig`] is the same too.
 //!
 //! [`Fused`] joins a ledger and a matcher in one process, on one journal.
+//!
+//! # Restarting
+//!
+//! Load a snapshot with [`decode_fused_snapshot`], or [`decode_ledger_snapshot`] for a ledger
+//! alone, with the same configuration as before, and apply every saved record after its `seq`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -21,6 +26,7 @@ mod input;
 mod ledger;
 mod nonce;
 mod routes;
+mod snapshot;
 
 pub use available::Available;
 pub use fused::{observe, Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
@@ -29,6 +35,10 @@ pub use ledger::{
 	AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Payout, Step, Waiting,
 };
 pub use routes::Routes;
+pub use snapshot::{
+	decode_fused_snapshot, decode_ledger_snapshot, encode_fused_snapshot, encode_ledger_snapshot,
+	FUSED_SNAPSHOT_MAGIC, FUSED_SNAPSHOT_VERSION, LEDGER_SNAPSHOT_MAGIC, LEDGER_SNAPSHOT_VERSION,
+};
 
 /// Compiles and runs the examples in the README with `cargo test --doc`.
 #[cfg(doctest)]

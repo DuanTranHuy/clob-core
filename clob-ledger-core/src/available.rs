@@ -2,7 +2,7 @@
 
 use clob_engine_core::{AccountId, BalanceError};
 use clob_primitives::AssetKind;
-use scale_codec::Encode;
+use scale_codec::{Decode, Encode, Error, Input};
 use std::collections::BTreeMap;
 
 /// Every free balance, keyed by `(account, asset)`, in the asset's smallest units. Zero
@@ -96,6 +96,17 @@ impl Available {
 	}
 }
 
+/// Refuses a stored zero, which `Encode` never writes.
+impl Decode for Available {
+	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
+		let entries = BTreeMap::<(AccountId, AssetKind), u128>::decode(input)?;
+		if entries.values().any(|amount| *amount == 0) {
+			return Err("a zero balance is stored".into());
+		}
+		Ok(Available { entries })
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -128,6 +139,9 @@ mod tests {
 		let entries = [(ALICE, AssetKind::Native, 5), (BOB, AssetKind::Native, 0)];
 		assert_eq!(a, Available::from_entries(&entries));
 		assert_eq!(a.encode(), b.encode());
+		assert_eq!(Available::decode(&mut &a.encode()[..]), Ok(a));
+		let zero = BTreeMap::from([((ALICE, AssetKind::Native), 0u128)]);
+		assert!(Available::decode(&mut &zero.encode()[..]).is_err());
 	}
 
 	#[test]

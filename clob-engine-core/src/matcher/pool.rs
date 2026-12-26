@@ -2,7 +2,7 @@
 
 use crate::{AccountId, BalanceError, Balances, Funds, Return};
 use clob_primitives::AssetKind;
-use scale_codec::Encode;
+use scale_codec::{Decode, Encode, Error, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
@@ -220,6 +220,36 @@ impl Pool {
 	#[cfg(test)]
 	pub(super) fn totals(&self) -> &BTreeMap<AssetKind, u128> {
 		&self.totals
+	}
+}
+
+/// Adds the totals up again. Refuses a pool that holds anything available, a zero, or more of an
+/// asset than fits `u128`: no record leaves one.
+impl Decode for Pool {
+	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
+		let balances = Balances::decode(input)?;
+		let accrued = BTreeMap::<(AccountId, AssetKind), u128>::decode(input)?;
+		if balances.iter().any(|(_, balance)| balance.available > 0) {
+			return Err("the pool holds funds that nothing locks".into());
+		}
+		let locked = balances.iter().map(|((_, asset), b)| (*asset, b.locked));
+		let waiting = accrued.iter().map(|((_, asset), amount)| (*asset, *amount));
+		let mut totals = BTreeMap::new();
+		for (asset, amount) in locked.chain(waiting) {
+			if amount == 0 {
+				return Err("the pool stores a zero".into());
+			}
+			let total: &mut u128 = totals.entry(asset).or_insert(0);
+			*total = total
+				.checked_add(amount)
+				.ok_or("the pool holds more than u128 of an asset")?;
+		}
+		Ok(Pool {
+			balances,
+			accrued,
+			totals,
+			touched: BTreeSet::new(),
+		})
 	}
 }
 

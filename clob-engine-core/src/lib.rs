@@ -149,6 +149,7 @@ mod balances;
 mod batch_builder;
 mod book;
 mod engine;
+pub mod frame;
 pub mod hash;
 mod input;
 pub mod lock;
@@ -171,7 +172,10 @@ pub use input::{
 	Amend, ApproveAgent, CancelAll, CancelOrder, CancelTarget, EngineMode, Input, PlaceOrder,
 	PlaceStop, Record, RevokeAgent,
 };
-pub use matcher::{Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
+pub use matcher::{
+	decode_matcher_snapshot, encode_matcher_snapshot, Applied, FeeInterval, Matcher, MatcherError,
+	MatcherInput, MatcherRecord, MATCHER_SNAPSHOT_VERSION,
+};
 pub use message::{Funds, GroupId, Message, Return, Source};
 pub(crate) use nonce::NonceWindow;
 pub use output::{CancelReason, Fill, Output, RejectReason};
