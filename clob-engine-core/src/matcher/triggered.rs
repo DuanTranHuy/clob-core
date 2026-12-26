@@ -24,6 +24,10 @@ impl Matcher {
 	/// again; they can queue others, which is how stops cascade. It moves no money: a queued
 	/// stop keeps its lock and its leg.
 	pub(super) fn trigger_stops(&mut self, outputs: &[Output]) {
+		// Most records find no stop waiting, and then the prices do not matter.
+		if self.stops_by_trigger.is_empty() {
+			return;
+		}
 		let mut ranges: BTreeMap<MarketId, (u64, u64)> = BTreeMap::new();
 		for output in outputs {
 			if let Output::Fill(fill) = output {

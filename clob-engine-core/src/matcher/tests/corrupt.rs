@@ -6,7 +6,7 @@ use super::{
 	triggers::queue,
 	*,
 };
-use crate::{EngineMode, OrderId, StopKind};
+use crate::{matcher::legs::LegTally, EngineMode, OrderId, StopKind};
 
 fn order_with(nonce: u64) -> Message {
 	Message::Place {
@@ -135,6 +135,8 @@ fn a_broken_index_is_fatal() {
 		};
 		let answer = broken.apply(&record);
 		assert_eq!(answer, Err(MatcherError::BookCorrupt(id)), "{what}");
+		assert_eq!(broken.legs, LegTally::default(), "{what}");
+		broken.pool.assert_nothing_touched();
 	}
 	// An id that is open already cannot come in again.
 	let twice = h.matcher.index_open(acct(1), 0, order);

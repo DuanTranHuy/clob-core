@@ -6,7 +6,6 @@
 use super::MatcherError;
 use crate::{AccountId, Return};
 use clob_primitives::MarketId;
-use std::collections::BTreeMap;
 
 /// What one record did to the legs of one account in one market.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,12 +26,23 @@ impl Moves {
 			.checked_add(self.unindexed)?
 			.checked_sub(self.indexed)
 	}
+
+	/// Both together. `None` on overflow.
+	fn plus(self, other: Moves) -> Option<Moves> {
+		Some(Moves {
+			opened: self.opened.checked_add(other.opened)?,
+			indexed: self.indexed.checked_add(other.indexed)?,
+			unindexed: self.unindexed.checked_add(other.unindexed)?,
+		})
+	}
 }
 
-/// The leg moves of the record being applied. Empty between records.
+/// The leg moves of the record being applied. A buffer, not state: empty between records, and it
+/// only keeps its capacity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LegTally {
-	moves: BTreeMap<(AccountId, MarketId), Moves>,
+	/// In the order they happened, so a key may come more than once.
+	moves: Vec<((AccountId, MarketId), Moves)>,
 }
 
 impl LegTally {
@@ -42,7 +52,7 @@ impl LegTally {
 		account: AccountId,
 		market: MarketId,
 	) -> Result<(), MatcherError> {
-		increment(&mut self.entry(account, market).opened)
+		self.add(account, market, |moves| &mut moves.opened)
 	}
 
 	/// An order or a stop entered the index of what is open.
@@ -51,7 +61,7 @@ impl LegTally {
 		account: AccountId,
 		market: MarketId,
 	) -> Result<(), MatcherError> {
-		increment(&mut self.entry(account, market).indexed)
+		self.add(account, market, |moves| &mut moves.indexed)
 	}
 
 	/// An order or a stop left the index of what is open.
@@ -60,19 +70,46 @@ impl LegTally {
 		account: AccountId,
 		market: MarketId,
 	) -> Result<(), MatcherError> {
-		increment(&mut self.entry(account, market).unindexed)
+		self.add(account, market, |moves| &mut moves.unindexed)
 	}
 
-	fn entry(&mut self, account: AccountId, market: MarketId) -> &mut Moves {
-		self.moves.entry((account, market)).or_default()
+	/// Counts one move, in the last entry if that is of the same key.
+	fn add(
+		&mut self,
+		account: AccountId,
+		market: MarketId,
+		count: fn(&mut Moves) -> &mut u32,
+	) -> Result<(), MatcherError> {
+		let key = (account, market);
+		if self.moves.last().map(|(last, _)| *last) != Some(key) {
+			self.moves.push((key, Moves::default()));
+		}
+		if let Some((_, moves)) = self.moves.last_mut() {
+			let count = count(moves);
+			*count = count.checked_add(1).ok_or(MatcherError::Overflow)?;
+		}
+		Ok(())
+	}
+
+	/// Forgets the moves of a record that failed.
+	pub(super) fn clear(&mut self) {
+		self.moves.clear();
 	}
 
 	/// Empties the tally into one `Closed` per `(account, market)` with a finished leg, in
 	/// that order.
 	pub(super) fn take_closed(&mut self) -> Result<Vec<Return>, MatcherError> {
 		let mut closed = Vec::new();
-		for ((account, market), moves) in std::mem::take(&mut self.moves) {
-			let legs = moves.closed().ok_or(MatcherError::Overflow)?;
+		self.moves.sort_unstable_by_key(|(key, _)| *key);
+		for entries in self.moves.chunk_by(|(a, _), (b, _)| a == b) {
+			let [((account, market), _), ..] = *entries else {
+				continue;
+			};
+			let legs = entries
+				.iter()
+				.try_fold(Moves::default(), |sum, (_, moves)| sum.plus(*moves))
+				.and_then(Moves::closed)
+				.ok_or(MatcherError::Overflow)?;
 			if legs > 0 {
 				closed.push(Return::Closed {
 					account,
@@ -81,11 +118,7 @@ impl LegTally {
 				});
 			}
 		}
+		self.moves.clear();
 		Ok(closed)
 	}
-}
-
-fn increment(count: &mut u32) -> Result<(), MatcherError> {
-	*count = count.checked_add(1).ok_or(MatcherError::Overflow)?;
-	Ok(())
 }

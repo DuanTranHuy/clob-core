@@ -246,7 +246,7 @@ pub struct Matcher {
 	/// `open_counts`.
 	#[codec(skip)]
 	open_counts: OpenCounts,
-	/// Empty between records.
+	/// Empty between records, also after one that failed.
 	#[codec(skip)]
 	legs: LegTally,
 	/// Configuration of the journal, not state: left out of the encoding (and of
@@ -292,6 +292,14 @@ impl Matcher {
 				got: record.timestamp,
 			});
 		}
+		self.run(record).inspect_err(|_| {
+			self.pool.clear_touched();
+			self.legs.clear();
+		})
+	}
+
+	/// The rest of `apply`, for a record that comes next.
+	fn run(&mut self, record: &MatcherRecord) -> Result<Applied, MatcherError> {
 		let outputs = self.dispatch(record)?;
 		self.trigger_stops(&outputs);
 		self.release_due_fees(record.timestamp)?;

@@ -4,7 +4,7 @@ use super::balances::Balances;
 use crate::{AccountId, BalanceError, Funds, Return};
 use clob_primitives::AssetKind;
 use scale_codec::Encode;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The fields of a [`Pool`] that are stored.
 pub(super) type StoredPool = (Balances, BTreeMap<(AccountId, AssetKind), u128>);
@@ -21,9 +21,10 @@ pub(super) struct Pool {
 	/// overflow in the middle of a match. Derived, so it is left out of the encoding.
 	#[codec(skip)]
 	totals: BTreeMap<AssetKind, u128>,
-	/// Where the current record may have left something available. Empty between records.
+	/// Where the current record may have left something available, in no order and with
+	/// repeats. A buffer, not state: empty between records, and it only keeps its capacity.
 	#[codec(skip)]
-	touched: BTreeSet<(AccountId, AssetKind)>,
+	touched: Vec<(AccountId, AssetKind)>,
 }
 
 impl Pool {
@@ -65,8 +66,21 @@ impl Pool {
 		amount: u128,
 	) -> Result<(), BalanceError> {
 		self.balances.credit(account, asset, amount)?;
-		self.touched.insert((*account, asset));
+		self.touch(account, asset);
 		Ok(())
+	}
+
+	/// Notes a place for the sweep to look at.
+	fn touch(&mut self, account: &AccountId, asset: AssetKind) {
+		let place = (*account, asset);
+		if self.touched.last() != Some(&place) {
+			self.touched.push(place);
+		}
+	}
+
+	/// Forgets what a record that failed had touched.
+	pub(super) fn clear_touched(&mut self) {
+		self.touched.clear();
 	}
 
 	/// Removes `amount` from `available`.
@@ -97,7 +111,7 @@ impl Pool {
 		amount: u128,
 	) -> Result<(), BalanceError> {
 		self.balances.unlock(account, asset, amount)?;
-		self.touched.insert((*account, asset));
+		self.touch(account, asset);
 		Ok(())
 	}
 
@@ -169,7 +183,10 @@ impl Pool {
 	/// It takes exactly what is there, so an error shows a bug.
 	pub(super) fn sweep(&mut self) -> Result<Vec<Return>, BalanceError> {
 		let mut credits = Vec::new();
-		for (account, asset) in std::mem::take(&mut self.touched) {
+		let mut touched = std::mem::take(&mut self.touched);
+		touched.sort_unstable();
+		touched.dedup();
+		for (account, asset) in touched.drain(..) {
 			let amount = self.available(&account, asset);
 			if amount == 0 {
 				continue;
@@ -182,6 +199,7 @@ impl Pool {
 				amount,
 			});
 		}
+		self.touched = touched;
 		Ok(credits)
 	}
 
@@ -204,10 +222,16 @@ impl Pool {
 		Ok(())
 	}
 
+	/// Panics if the buffer of the sweep still holds anything.
+	#[cfg(test)]
+	pub(super) fn assert_nothing_touched(&self) {
+		assert!(self.touched.is_empty());
+	}
+
 	/// Panics unless nothing is available and the totals are what a recount gives.
 	#[cfg(test)]
 	pub(super) fn assert_swept(&self) {
-		assert!(self.touched.is_empty());
+		self.assert_nothing_touched();
 		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
 		for ((account, asset), balance) in self.balances.iter() {
 			assert_eq!(balance.available, 0, "{account:?} has free {asset:?}");
@@ -250,7 +274,7 @@ impl Pool {
 			balances,
 			accrued,
 			totals,
-			touched: BTreeSet::new(),
+			touched: Vec::new(),
 		})
 	}
 }
