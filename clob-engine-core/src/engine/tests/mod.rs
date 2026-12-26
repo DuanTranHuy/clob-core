@@ -2,14 +2,12 @@ mod agents;
 mod amend;
 mod caps;
 mod chain;
-mod frozen;
-mod open_counts;
 mod stops;
 mod stops_lifecycle;
 
 use crate::{
-	AccountId, Engine, EngineMode, Input, OrderKind, Output, PlaceOrder, PlaceStop, Record, Side,
-	Signer, TimeInForce, Timestamp,
+	AccountId, Engine, Input, OrderKind, Output, PlaceOrder, Record, Side, Signer, TimeInForce,
+	Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, Seq};
 
@@ -71,15 +69,6 @@ pub(crate) fn limit(
 		nonce,
 		expiry: u64::MAX,
 		signer: Signer::Account,
-	}
-}
-
-/// An IOC market order (price 0) on market 0 that never expires.
-pub(super) fn market(account: AccountId, side: Side, qty_lots: u64, nonce: u64) -> PlaceOrder {
-	PlaceOrder {
-		kind: OrderKind::Market,
-		tif: TimeInForce::Ioc,
-		..limit(account, side, 0, qty_lots, nonce)
 	}
 }
 
@@ -175,16 +164,6 @@ impl Harness {
 
 	pub fn place(&mut self, order: PlaceOrder) -> Vec<Output> {
 		self.apply(Input::PlaceOrder(order))
-	}
-
-	/// Moves to `Draining`, then `Frozen`, as the pallet does.
-	pub fn freeze(&mut self) {
-		self.apply(Input::ModeChanged {
-			mode: EngineMode::Draining,
-		});
-		self.apply(Input::ModeChanged {
-			mode: EngineMode::Frozen,
-		});
 	}
 
 	/// The seq the next record gets, which is also the id of an order it places.

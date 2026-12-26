@@ -8,6 +8,7 @@ mod caps;
 mod cascade;
 mod fees;
 mod fok;
+mod frozen;
 mod huge_tick;
 mod markets;
 mod messages;
@@ -216,7 +217,7 @@ impl Harness {
 	/// Every record any test applies also checks what holds after each record: a refused one
 	/// changed nothing; an applied one left nothing free, its returns are in order and bring
 	/// the money and the open legs of the ledger's side up to date, and fees leave when they
-	/// are due.
+	/// are due. A new epoch leaves no money at all.
 	fn try_apply(&mut self, input: MatcherInput) -> Result<Applied, MatcherError> {
 		let record = MatcherRecord {
 			seq: self.seq + 1,
@@ -231,7 +232,13 @@ impl Harness {
 		self.matcher.assert_open_counts();
 		self.matcher.assert_stop_indexes();
 		assert_eq!(self.matcher.legs, Default::default());
-		self.check_money(&before, &record, &applied.returns);
+		if let MatcherInput::Unfrozen { .. } = record.input {
+			// The ledger forgets its open legs in the same way.
+			self.legs.clear();
+			assert_eq!(self.matcher.pool, Pool::default());
+		} else {
+			self.check_money(&before, &record, &applied.returns);
+		}
 		self.receive(&applied.returns);
 		assert_eq!(
 			self.legs, self.matcher.open_counts,

@@ -3,6 +3,7 @@
 
 mod agents;
 mod chain;
+mod frozen;
 pub(crate) mod nonces;
 mod orders;
 mod returns;
@@ -191,9 +192,6 @@ pub enum LedgerError {
 		/// How many requests the run releases.
 		released: usize,
 	},
-	/// The record at this seq carries an input the ledger does not handle yet.
-	#[error("the input of record {0} is not supported yet")]
-	Unsupported(Seq),
 }
 
 /// The whole ledger state. Every collection is ordered, so the SCALE encoding, and therefore
@@ -302,14 +300,17 @@ impl Ledger {
 			Input::WithdrawFailed { id } => self.withdraw_failed(*id)?,
 			Input::ChainBlock { number, .. } => step = self.end_waits(*number)?,
 			Input::Returns(returns) => step = self.receive(returns)?,
+			Input::EmergencyWithdrawn { who, asset, .. } => {
+				self.emergency_withdrawn(who, *asset)?;
+			}
+			Input::Unfrozen { epoch, ledger } => {
+				step.outputs.push(self.unfrozen(*epoch, ledger)?);
+			}
 			// Only a matcher knows which stops triggered. The other two only move the cursor; they
 			// are journalled for the projection.
 			Input::RunTriggeredStop
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::EmergencyWithdrawn { .. } | Input::Unfrozen { .. } => {
-				return Err(LedgerError::Unsupported(record.seq));
-			}
 		}
 		Ok(step)
 	}

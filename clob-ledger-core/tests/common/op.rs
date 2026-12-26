@@ -111,6 +111,15 @@ pub enum Ask {
 	Exactly(u128),
 }
 
+/// What is wrong with the ledger of an `Unfrozen`.
+#[derive(Clone, Copy, Debug)]
+pub enum Disorder {
+	/// This entry, picked modulo their number, comes after the next one.
+	Swapped(usize),
+	/// This entry comes twice.
+	Repeated(usize),
+}
+
 /// Records that are often, not always, refused by both sides.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
@@ -219,6 +228,20 @@ pub enum Op {
 		fees_bps: (u16, u16),
 	},
 	Mode(EngineMode),
+	/// The chain paid out all an account had of an asset, which it may do only while frozen.
+	Emergency {
+		account: AccountId,
+		asset: AssetKind,
+	},
+	/// A new epoch, which may start only while frozen. The chain's ledger holds what every
+	/// account has in 0.2.1, orders included.
+	Unfreeze {
+		/// How far the epoch is from the current one. Only 1 is right.
+		ahead: u32,
+		/// This much more for every trader, of every asset.
+		extra: u128,
+		disorder: Option<Disorder>,
+	},
 	Treasury(u8),
 	FeeAccount(AccountId),
 	/// A chain event that only moves the cursor.

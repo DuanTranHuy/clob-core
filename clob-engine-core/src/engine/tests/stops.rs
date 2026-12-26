@@ -56,7 +56,3 @@ pub(super) fn queue(h: &mut Harness, id: OrderId) {
 	assert!(h.engine.stops_by_trigger.remove(&key).is_some());
 	h.engine.triggered.push_back(id);
 }
-
-pub(super) fn locked(h: &Harness, n: u8, asset: AssetKind) -> u128 {
-	h.engine.balance(&acct(n), asset).locked
-}

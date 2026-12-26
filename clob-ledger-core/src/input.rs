@@ -152,7 +152,8 @@ pub enum Input {
 		/// The request id.
 		id: WithdrawId,
 	},
-	/// While frozen, an account withdrew its whole on-chain balance of an asset directly.
+	/// While frozen, an account withdrew its whole on-chain balance of an asset directly. Its
+	/// free balance of the asset is then zero; its orders and stops stay until `Unfrozen`.
 	EmergencyWithdrawn {
 		/// The withdrawing account.
 		who: AccountId,

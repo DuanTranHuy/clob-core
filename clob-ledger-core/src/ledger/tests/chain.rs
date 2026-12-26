@@ -386,7 +386,7 @@ fn withdraw_rejected_and_batch_settled_only_move_the_cursor() {
 }
 
 #[test]
-fn an_unhandled_input_is_unsupported() {
+fn an_input_that_needs_a_freeze_is_refused_without_one() {
 	let who = acct(1);
 	let inputs = [
 		Input::EmergencyWithdrawn {
@@ -406,7 +406,7 @@ fn an_unhandled_input_is_unsupported() {
 	for input in inputs {
 		assert_eq!(
 			h.try_apply(input.clone()),
-			Err(LedgerError::Unsupported(seq)),
+			Err(LedgerError::NotFrozen),
 			"{input:?}"
 		);
 	}

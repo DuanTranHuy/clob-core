@@ -1,14 +1,18 @@
-//! The open-order cap counter against the scan it replaced: after random sequences of every
-//! input that opens or closes an order or a stop, the counter equals the scan, survives an
-//! encode and decode, and the cap rejects exactly what the scan would have rejected.
+//! The open-order cap counter against a scan: after random sequences of every input that opens or
+//! closes an order or a stop, the matcher's counter and the ledger's open legs equal the scan, and
+//! the cap rejects exactly what the scan would have rejected.
 
-use super::*;
-use crate::{
-	Amend, CancelAll, CancelOrder, CancelTarget, OrderId, RejectReason, StopKind, TimeInForce,
+mod common;
+
+use clob_engine_core::{
+	AccountId, Amend, CancelAll, CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap,
+	Matcher, OrderId, OrderKind, Output, PlaceOrder, PlaceStop, RejectReason, Side, Signer,
+	StopKind, TimeInForce,
 };
-use clob_primitives::MarketId;
+use clob_ledger_core::{Fused, Input};
+use clob_primitives::{AssetKind, MarketConfig, MarketId};
+use common::{acct, config, Driver, BASE, FEES, QUOTE, TREASURY};
 use proptest::prelude::*;
-use scale_codec::{Decode, Encode};
 
 const ACCOUNTS: u8 = 3;
 const MARKETS: MarketId = 2;
@@ -105,13 +109,17 @@ fn capped_config(enabled: bool, cap: u32) -> MarketConfig {
 	MarketConfig {
 		enabled,
 		max_open_orders: cap,
+		band_up_bps: 1_000,
+		band_down_bps: 1_000,
 		..config()
 	}
 }
 
-/// Two markets capped at 3, three accounts with funds no sequence can exhaust.
-fn start() -> Harness {
-	let mut h = Harness::new();
+/// Two markets capped at 3, three accounts with funds that no trading can exhaust.
+fn start() -> Driver {
+	let mut h = Driver {
+		fused: Fused::new(FillCap::default(), FeeInterval::default(), 20),
+	};
 	h.apply(Input::TreasurySet { account: TREASURY });
 	h.apply(Input::FeeAccountSet { account: FEES });
 	for id in 0..MARKETS {
@@ -126,25 +134,54 @@ fn start() -> Harness {
 		});
 	}
 	for n in 1..=ACCOUNTS {
-		h.deposit(acct(n), BASE, FUNDS);
-		h.deposit(acct(n), QUOTE, FUNDS);
+		for asset in [BASE, QUOTE] {
+			h.apply(Input::Deposited {
+				who: acct(n),
+				asset,
+				amount: FUNDS,
+			});
+		}
 	}
 	h
 }
 
-/// The `pick`-th open order or stop of `account`: its id, market, and nonce.
-fn picked(engine: &Engine, account: AccountId, pick: usize) -> Option<(OrderId, MarketId, u64)> {
-	let open: Vec<OrderId> = engine
-		.by_account
-		.range((account, OrderId::MIN)..=(account, OrderId::MAX))
-		.map(|(_, id)| *id)
+/// Every open order and stop of `account`, oldest first: its id, market, and nonce.
+fn open_of(matcher: &Matcher, account: AccountId) -> Vec<(OrderId, MarketId, u64)> {
+	let orders = matcher
+		.open_orders()
+		.filter(|order| order.account == account);
+	let stops = matcher.open_stops().filter(|stop| stop.account == account);
+	let mut open: Vec<_> = orders
+		.map(|order| (order.id, order.market, order.nonce))
+		.chain(stops.map(|stop| (stop.id, stop.market, stop.nonce)))
 		.collect();
-	let id = *open.get(pick.checked_rem(open.len())?)?;
-	match (engine.order(id), engine.stop(id)) {
-		(Some(order), _) => Some((id, order.market, order.nonce)),
-		(None, Some(stop)) => Some((id, stop.market, stop.nonce)),
-		(None, None) => None,
+	open.sort();
+	open
+}
+
+fn picked(matcher: &Matcher, account: AccountId, pick: usize) -> Option<(OrderId, MarketId, u64)> {
+	let open = open_of(matcher, account);
+	Some(open[pick.checked_rem(open.len())?])
+}
+
+/// The count without the counter: a walk over all that is open.
+fn scanned(matcher: &Matcher, account: AccountId, market: MarketId) -> u32 {
+	let open = open_of(matcher, account);
+	let here = open.iter().filter(|(_, at, _)| *at == market);
+	u32::try_from(here.count()).expect("fits")
+}
+
+fn check_counts(fused: &Fused) -> Result<(), TestCaseError> {
+	for account in (1..=ACCOUNTS).map(acct) {
+		for market in 0..MARKETS {
+			let open = scanned(fused.matcher(), account, market);
+			let counted = fused.matcher().open_order_count(&account, market);
+			prop_assert_eq!(counted, open, "{:?} in market {}", account, market);
+			let legs = fused.ledger().open_legs(&account, market);
+			prop_assert_eq!(legs, open, "{:?} in market {}", account, market);
+		}
 	}
+	Ok(())
 }
 
 fn rejection(outputs: &[Output]) -> Option<RejectReason> {
@@ -175,15 +212,15 @@ fn check_cap(
 	Ok(())
 }
 
-fn at_cap(engine: &Engine, account: AccountId, market: MarketId) -> bool {
-	engine.market(market).is_some_and(|listed| {
-		engine.scanned_open_order_count(&account, market) >= listed.config.max_open_orders
-	})
+fn at_cap(matcher: &Matcher, account: AccountId, market: MarketId) -> bool {
+	matcher
+		.market(market)
+		.is_some_and(|listed| scanned(matcher, account, market) >= listed.config.max_open_orders)
 }
 
-fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
+fn run(h: &mut Driver, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 	*nonce += 1;
-	let frozen = h.engine.mode() == EngineMode::Frozen;
+	let frozen = h.fused.ledger().mode() == EngineMode::Frozen;
 	match op {
 		Op::Place {
 			account,
@@ -193,23 +230,28 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 			price,
 			qty,
 		} => {
-			let side = if buy { Side::Buy } else { Side::Sell };
-			let order = match shape {
-				4 => super::market(acct(account), side, qty, *nonce),
-				shape => PlaceOrder {
-					tif: match shape {
-						0 => TimeInForce::Gtc,
-						1 => TimeInForce::PostOnly,
-						2 => TimeInForce::Ioc,
-						_ => TimeInForce::Fok,
-					},
-					..limit(acct(account), side, price, qty, *nonce)
-				},
+			let (kind, tif, price_ticks) = match shape {
+				0 => (OrderKind::Limit, TimeInForce::Gtc, price),
+				1 => (OrderKind::Limit, TimeInForce::PostOnly, price),
+				2 => (OrderKind::Limit, TimeInForce::Ioc, price),
+				3 => (OrderKind::Limit, TimeInForce::Fok, price),
+				_ => (OrderKind::Market, TimeInForce::Ioc, 0),
 			};
-			let order = PlaceOrder { market, ..order };
+			let order = PlaceOrder {
+				account: acct(account),
+				market,
+				side: if buy { Side::Buy } else { Side::Sell },
+				kind,
+				tif,
+				price_ticks,
+				qty_lots: qty,
+				nonce: *nonce,
+				expiry: u64::MAX,
+				signer: Signer::Account,
+			};
 			let can_rest = shape < 2;
-			let full = can_rest && at_cap(&h.engine, order.account, market);
-			let outputs = h.place(order);
+			let full = can_rest && at_cap(h.fused.matcher(), order.account, market);
+			let outputs = h.apply(Input::PlaceOrder(order));
 			check_cap(
 				full,
 				&outputs,
@@ -224,8 +266,8 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 			away,
 			qty,
 		} => {
-			let reference = h
-				.engine
+			let matcher = h.fused.matcher();
+			let reference = matcher
 				.market(market)
 				.map_or(50, |m| m.reference_price_ticks);
 			let trigger = if buy {
@@ -249,20 +291,18 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 				expiry: u64::MAX,
 				signer: Signer::Account,
 			};
-			let full = at_cap(&h.engine, stop.account, market);
+			let full = at_cap(h.fused.matcher(), stop.account, market);
 			let outputs = h.apply(Input::PlaceStop(stop));
-			check_cap(
-				full,
-				&outputs,
-				&[RejectReason::InsufficientBalance, RejectReason::Overflow],
-			)?;
+			// The ledger checks the lock before the matcher checks the cap, so no check is later.
+			check_cap(full, &outputs, &[])?;
 		}
 		Op::Cancel {
 			account,
 			pick,
 			by_nonce,
 		} => {
-			if let Some((id, market, placed_with)) = picked(&h.engine, acct(account), pick) {
+			if let Some((id, market, placed_with)) = picked(h.fused.matcher(), acct(account), pick)
+			{
 				h.apply(Input::CancelOrder(CancelOrder {
 					account: acct(account),
 					market,
@@ -289,7 +329,7 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 			price,
 			qty,
 		} => {
-			if let Some((_, market, placed_with)) = picked(&h.engine, acct(account), pick) {
+			if let Some((_, market, placed_with)) = picked(h.fused.matcher(), acct(account), pick) {
 				h.apply(Input::Amend(Amend {
 					account: acct(account),
 					market,
@@ -305,6 +345,7 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 		Op::Run { count } => {
 			for _ in 0..count {
 				h.apply(Input::RunTriggeredStop);
+				check_counts(&h.fused)?;
 			}
 		}
 		Op::Market {
@@ -327,7 +368,11 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 				mode: EngineMode::Active,
 			})
 			.clear(),
-		Op::Freeze => h.freeze(),
+		Op::Freeze => h
+			.apply(Input::ModeChanged {
+				mode: EngineMode::Frozen,
+			})
+			.clear(),
 		Op::Emergency { account, base } if frozen => {
 			h.apply(Input::EmergencyWithdrawn {
 				who: acct(account),
@@ -341,7 +386,7 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 				.collect();
 			ledger.sort();
 			h.apply(Input::Unfrozen {
-				epoch: h.engine.epoch() + 1,
+				epoch: h.fused.ledger().epoch() + 1,
 				ledger,
 			});
 		}
@@ -353,8 +398,6 @@ fn run(h: &mut Harness, nonce: &mut u64, op: Op) -> Result<(), TestCaseError> {
 proptest! {
 	#![proptest_config(ProptestConfig::with_cases(512))]
 
-	/// `Harness::try_apply` compares the counter with the scan after every record, so the
-	/// body only adds the cap rejections and the decode.
 	#[test]
 	fn counter_equals_scan_and_cap_rejects_as_the_scan_would(
 		ops in prop::collection::vec(op(), 1..120)
@@ -363,9 +406,7 @@ proptest! {
 		let mut nonce = 0;
 		for op in ops {
 			run(&mut h, &mut nonce, op)?;
-			let decoded = Engine::decode(&mut &h.engine.encode()[..]).expect("decodes");
-			prop_assert_eq!(&decoded, &h.engine);
-			prop_assert_eq!(decoded.state_hash(), h.engine.state_hash());
+			check_counts(&h.fused)?;
 		}
 	}
 }

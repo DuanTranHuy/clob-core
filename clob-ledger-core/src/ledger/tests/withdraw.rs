@@ -3,7 +3,7 @@
 
 use super::{chain::marker, *};
 use crate::{LedgerConfig, Outbound, Payout, Returns, Routes, Waiting};
-use clob_engine_core::{BalanceError, GroupId, Message, Output};
+use clob_engine_core::{BalanceError, EngineMode, GroupId, Message, Output};
 use clob_primitives::WithdrawId;
 use std::collections::BTreeMap;
 
@@ -213,6 +213,37 @@ fn a_run_that_releases_two_requests_is_refused() {
 	assert_eq!(h.free(), 100);
 }
 
+/// A refused run releases nothing, whatever it names.
+#[test]
+fn a_refused_run_leaves_the_request_waiting() {
+	let mut h = two_groups();
+	h.apply(request(1, 600));
+	let waiting = h.ledger.waiting(1).copied();
+	assert!(waiting.is_some());
+	let run = |credits, closed| {
+		Input::Returns(Returns {
+			from: 2,
+			first: 1,
+			last: 1,
+			credits,
+			closed,
+			released: vec![1],
+		})
+	};
+	let bad_credit = run(vec![(acct(1), QUOTE, u128::MAX)], vec![(acct(1), 1, 1)]);
+	let overflow = LedgerError::Balance(BalanceError::Overflow);
+	assert_eq!(h.try_apply(bad_credit), Err(overflow));
+	let bad_leg = run(vec![(acct(1), QUOTE, 500)], vec![(acct(1), 1, 2)]);
+	assert!(matches!(
+		h.try_apply(bad_leg),
+		Err(LedgerError::TooManyClosed { .. })
+	));
+	assert_eq!(h.ledger.waiting(1).copied(), waiting);
+	assert_eq!(h.free(), 100);
+	// The right run, with the same seq, still gets the answer.
+	assert_eq!(h.released(2, Some(1), &[1]), paid(1, 600, 600));
+}
+
 #[test]
 fn a_waiting_request_is_answered_after_withdraw_blocks() {
 	let mut h = two_groups();
@@ -314,4 +345,34 @@ fn payouts_and_waiting_requests_are_part_of_the_state_hash() {
 	none_waiting.waiting.clear();
 	assert_ne!(no_payouts.state_hash(), hash);
 	assert_ne!(none_waiting.state_hash(), hash);
+}
+
+/// A [`Fused`](crate::Fused) has no request that waits and no group that lags, so this is only
+/// seen here.
+#[test]
+fn a_new_epoch_forgets_requests_legs_and_watermarks() {
+	let mut h = two_groups();
+	h.apply(request(1, 50));
+	h.apply(request(2, 600));
+	h.released(3, None, &[]);
+	h.apply(Input::ModeChanged {
+		mode: EngineMode::Frozen,
+	});
+	let step = h.apply(Input::Unfrozen {
+		epoch: 1,
+		ledger: vec![(acct(1), QUOTE, 700)],
+	});
+	assert_eq!(step.outputs, [Output::EpochReset { epoch: 1 }]);
+	assert_eq!(step.messages, []);
+	assert_eq!((h.ledger.payout(1), h.ledger.waiting(2)), (None, None));
+	assert_eq!([0, 1].map(|id| h.ledger.open_legs(&acct(1), id)), [0, 0]);
+	assert_eq!([2, 3].map(|group| h.ledger.applied(group)), [0, 0]);
+	// The first run of a group in the new epoch may have any seq, and the old request has no
+	// answer left to give, not even at its block bound.
+	assert_eq!(h.released(2, None, &[2]), Step::default());
+	assert_eq!(h.apply(marker(30, 2)), Step::default());
+	assert_eq!(h.free(), 700);
+	// Both ids are free again.
+	assert_eq!(h.apply(request(1, 300)), paid(1, 300, 300));
+	assert_eq!(h.apply(request(2, 900)), paid(2, 900, 400));
 }

@@ -5,6 +5,7 @@
 mod amend;
 mod cancel;
 mod fees;
+mod frozen;
 mod legs;
 mod markets;
 mod open_counts;
@@ -24,7 +25,7 @@ use crate::{
 	AccountId, BalanceError, FillCap, GroupId, Market, Message, Order, OrderId, Output, Return,
 	Side, Source, Stop, Timestamp,
 };
-use clob_primitives::{AssetKind, MarketConfig, MarketId, Root, Seq};
+use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq};
 pub use fees::FeeInterval;
 use legs::LegTally;
 use pool::Pool;
@@ -82,6 +83,13 @@ pub enum MatcherInput {
 	/// [`Matcher::has_triggered`] holds and the exchange is active; other records may come in
 	/// between. With an empty queue, or while the exchange is not active, it does nothing.
 	RunTriggeredStop,
+	/// The chain left frozen mode and started this epoch. Every order, stop, and fee of the old
+	/// one is gone, with its money: the ledger takes the balances of the new one from the chain.
+	/// Send it only after the ledger accepted the epoch, since the matcher checks nothing.
+	Unfrozen {
+		/// The new epoch.
+		epoch: Epoch,
+	},
 	/// Nothing but the seq and the time.
 	Advance,
 }
@@ -98,10 +106,10 @@ pub struct Applied {
 }
 
 /// A record the matcher cannot apply. It means the journal disagrees with the matcher's state,
-/// or the matcher has a bug, with two exceptions: `Unsupported`, and `Balance` with
-/// [`BalanceError::Overflow`] for funds that would bring what the matcher holds of an asset
-/// above `u128::MAX` (see [`Matcher`]). Every `Err` is fatal: the caller stops applying records
-/// and alerts. Replaying the journal reproduces the same error at the same `seq`.
+/// or the matcher has a bug, with one exception: `Balance` with [`BalanceError::Overflow`] for
+/// funds that would bring what the matcher holds of an asset above `u128::MAX` (see
+/// [`Matcher`]). Every `Err` is fatal: the caller stops applying records and alerts. Replaying
+/// the journal reproduces the same error at the same `seq`.
 ///
 /// A record that is refused leaves the state as it was, `last_seq` included. Only an error
 /// that shows a bug (`BookCorrupt`, or a balance that does not add up) can come after the
@@ -156,9 +164,6 @@ pub enum MatcherError {
 		/// The sender's seq of the refused message.
 		got: Seq,
 	},
-	/// The record at this seq carries a message the matcher does not handle yet.
-	#[error("the message of record {0} is not supported yet")]
-	Unsupported(Seq),
 }
 
 /// The books, the stops, and the funds of both. Every collection is ordered, so the SCALE encoding,
@@ -268,6 +273,7 @@ impl Matcher {
 			MatcherInput::ModeChanged { mode } => self.mode_changed(*mode),
 			MatcherInput::FeeAccountSet { account } => self.fee_account = Some(*account),
 			MatcherInput::RunTriggeredStop => return self.run_triggered_stop(record.seq),
+			MatcherInput::Unfrozen { .. } => self.unfrozen(),
 			MatcherInput::Advance => {}
 		}
 		Ok(Vec::new())

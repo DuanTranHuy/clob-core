@@ -1,6 +1,7 @@
 //! The ledger and the matcher joined, against the published engine 0.2.1. Any difference
-//! outside the one `common/ops.rs` excludes, and the one `same_answer` accepts, is a bug in the
-//! split.
+//! outside the one `common/ops.rs` excludes, the one `same_answer` accepts, and the one
+//! `common/skips.rs` bounds, which lasts from an emergency withdrawal to the next epoch, is a bug in
+//! the split.
 
 mod common;
 
@@ -14,10 +15,12 @@ use common::{
 	acct, assert_locks_match_orders, config, market_created,
 	op::Case,
 	ops::{
-		accounts, amend_case, any_case, prompt_fee_amend_case, prompt_fee_case,
-		prompt_fee_stop_case, prompt_fee_withdraw_case, stop_case, withdraw_case, MARKETS,
+		accounts, amend_case, any_case, epoch_case, prompt_fee_amend_case, prompt_fee_case,
+		prompt_fee_epoch_case, prompt_fee_stop_case, prompt_fee_withdraw_case, stop_case,
+		withdraw_case, MARKETS,
 	},
 	oracle::Oracle,
+	skips::Skips,
 	FEES, QUOTE, TREASURY,
 };
 use proptest::prelude::*;
@@ -135,14 +138,24 @@ fn same_answer(
 
 /// Checks that the same stops wait to run on both sides. That they run in the same order shows
 /// in the outputs.
-fn check_triggered(fused: &Fused, oracle: &Oracle, record: &Record) -> Result<(), TestCaseError> {
-	let (has, len) = (oracle.has_triggered(), oracle.triggered_len());
-	prop_assert_eq!(fused.has_triggered(), has, "after {:?}", record);
-	prop_assert_eq!(fused.triggered_len(), len, "after {:?}", record);
-	for stop in fused.open_stops() {
-		let waits = oracle.is_triggered(stop.id);
-		prop_assert_eq!(fused.is_triggered(stop.id), waits, "{:?}", stop);
+fn check_triggered(
+	fused: &Fused,
+	oracle: &Oracle,
+	skips: &Skips,
+	record: &Record,
+) -> Result<(), TestCaseError> {
+	if skips.is_empty() {
+		let (has, len) = (oracle.has_triggered(), oracle.triggered_len());
+		prop_assert_eq!(fused.has_triggered(), has, "after {:?}", record);
+		prop_assert_eq!(fused.triggered_len(), len, "after {:?}", record);
 	}
+	let ours = fused
+		.open_stops()
+		.filter(|stop| fused.is_triggered(stop.id) && !skips.account(&stop.account))
+		.map(|stop| (stop.id, stop.account));
+	let mut theirs = oracle.queued();
+	theirs.retain(|(_, account)| !skips.account(account));
+	prop_assert_eq!(ours.collect::<Vec<_>>(), theirs, "after {:?}", record);
 	Ok(())
 }
 
@@ -152,9 +165,10 @@ fn check_withdrawals(
 	fused: &Fused,
 	oracle: &Oracle,
 	requests: &BTreeSet<WithdrawId>,
+	skips: &Skips,
 	record: &Record,
 ) -> Result<(), TestCaseError> {
-	for id in requests {
+	for id in requests.iter().filter(|id| !skips.request(**id)) {
 		let ours = fused.ledger().payout(*id).copied();
 		prop_assert_eq!(ours, oracle.payout(*id), "{} after {:?}", id, record);
 		prop_assert_eq!(fused.ledger().waiting(*id), None, "after {:?}", record);
@@ -164,12 +178,12 @@ fn check_withdrawals(
 
 /// Applies `record`. A refusal must come from the ledger and change nothing, and the answer to
 /// a cancel must be the one predicted.
-fn apply(fused: &mut Fused, record: &Record) -> Result<Result<String, String>, TestCaseError> {
+fn apply(fused: &mut Fused, record: &Record) -> Result<Result<Vec<Output>, String>, TestCaseError> {
 	let before = fused.clone();
 	let answer = fused.apply(record);
 	check_prediction(&before, fused, record, &answer)?;
 	match answer {
-		Ok(outputs) => Ok(Ok(format!("{outputs:?}"))),
+		Ok(outputs) => Ok(Ok(outputs)),
 		Err(FusedError::Ledger(error)) => {
 			prop_assert!(*fused == before, "{:?} changed something", record);
 			Ok(Err(format!("{error:?}")))
@@ -178,16 +192,22 @@ fn apply(fused: &mut Fused, record: &Record) -> Result<Result<String, String>, T
 	}
 }
 
-/// Runs both sides and compares answers and totals after every record. `also` compares the
+/// Runs both sides and compares answers and totals after every record, but for what an emergency
+/// withdrawal lets differ until the next epoch ([`Skips`]). `also` compares the
 /// balances further, ours first.
 fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(), TestCaseError> {
 	let mut fused = new_fused(case);
 	let mut oracle = Oracle::new(case.fill_cap);
 	let mut requests = BTreeSet::new();
+	let mut skips = Skips::default();
 	case.play(|record| {
 		let answer = apply(&mut fused, record)?;
+		if answer.is_ok() {
+			skips.note(record);
+		}
+		let answer = answer.map(|outputs| skips.text(&outputs));
 		let fault = lock_fault(&oracle, record);
-		let expected = oracle.apply(record);
+		let expected = oracle.apply_except(record, &skips);
 		prop_assert!(
 			same_answer(record, fault, &answer, &expected),
 			"ours: {:?}\n0.2.1: {:?}\n{:?}",
@@ -195,12 +215,15 @@ fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(
 			expected,
 			record
 		);
-		check_triggered(&fused, &oracle, record)?;
+		check_triggered(&fused, &oracle, &skips, record)?;
 		if let Input::WithdrawRequested { id, .. } = record.input {
 			requests.insert(id);
 		}
-		check_withdrawals(&fused, &oracle, &requests, record)?;
-		let (ours, theirs) = (balances(&fused), oracle.balances());
+		check_withdrawals(&fused, &oracle, &requests, &skips, record)?;
+		let (mut ours, mut theirs) = (balances(&fused), oracle.balances());
+		for side in [&mut ours, &mut theirs] {
+			side.retain(|(account, _), _| !skips.account(account));
+		}
 		// Neither side lists a zero, so equal keys are every key either side knows.
 		prop_assert!(
 			ours.keys().eq(theirs.keys()),
@@ -414,6 +437,17 @@ proptest! {
 		compare(&prompt, |ours, theirs| ours == theirs)?;
 	}
 
+	/// Freezes, emergency withdrawals in and out of them, and new epochs, good and bad. What an
+	/// emergency withdrawal touched is skipped until the next epoch, then it must match again.
+	#[test]
+	fn fused_matches_v02_across_epochs(
+		case in epoch_case(),
+		prompt in prompt_fee_epoch_case(),
+	) {
+		compare(&case, |_, _| true)?;
+		compare(&prompt, |ours, theirs| ours == theirs)?;
+	}
+
 	#[test]
 	fn legs_equal_the_matchers_open_count(case in any_case()) {
 		each_record(&case, |fused, record| {
@@ -442,36 +476,51 @@ proptest! {
 	}
 
 	/// The matcher holds only what orders and stops lock and the fees that wait: that, the free
-	/// balances, and the open payouts add up to all the money that came in and was not paid out.
+	/// balances, and the open payouts add up to all the money that came in and was not paid out. An
+	/// emergency withdrawal takes the free balance, and a new epoch starts from the chain's ledger.
 	#[test]
 	fn nothing_free_stays_in_the_matcher(case in any_case()) {
 		let mut paid_in: BTreeMap<AssetKind, u128> = BTreeMap::new();
 		let mut payouts: BTreeMap<WithdrawId, Payout> = BTreeMap::new();
+		let mut before = Balances::new();
 		each_record(&case, |fused, record| {
-			match record.input {
-				Input::Deposited { asset, amount, .. } => {
+			match &record.input {
+				&Input::Deposited { asset, amount, .. } => {
 					*paid_in.entry(asset).or_default() += amount;
 				}
-				Input::MarketCreated { config, base_credited, quote_credited, .. } => {
+				&Input::MarketCreated { config, base_credited, quote_credited, .. } => {
 					*paid_in.entry(config.base).or_default() += base_credited;
 					*paid_in.entry(config.quote).or_default() += quote_credited;
 				}
-				Input::WithdrawRequested { id, .. } => {
+				&Input::WithdrawRequested { id, .. } => {
 					payouts.extend(fused.ledger().payout(id).map(|payout| (id, *payout)));
 				}
-				Input::Withdrawn { id } => {
+				&Input::Withdrawn { id } => {
 					let paid = payouts.remove(&id).expect("an open payout");
 					*paid_in.get_mut(&paid.asset).expect("it came in") -= paid.amount;
 				}
-				Input::WithdrawFailed { id } => {
+				&Input::WithdrawFailed { id } => {
 					payouts.remove(&id).expect("an open payout");
+				}
+				&Input::EmergencyWithdrawn { who, asset, .. } => {
+					if let Some((free, _)) = before.get(&(who, asset)) {
+						*paid_in.get_mut(&asset).expect("it came in") -= free;
+					}
+				}
+				Input::Unfrozen { ledger, .. } => {
+					payouts.clear();
+					paid_in.clear();
+					for (_, asset, amount) in ledger {
+						*paid_in.entry(*asset).or_default() += amount;
+					}
 				}
 				_ => {}
 			}
 			assert_locks_match_orders(fused);
 			let mut found: BTreeMap<AssetKind, u128> = BTreeMap::new();
-			for (_, asset, available, held) in fused.balances() {
-				*found.entry(asset).or_default() += available + held;
+			before = balances(fused);
+			for ((_, asset), (available, held)) in &before {
+				*found.entry(*asset).or_default() += available + held;
 			}
 			for payout in payouts.values() {
 				*found.entry(payout.asset).or_default() += payout.amount;

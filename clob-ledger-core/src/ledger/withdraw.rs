@@ -1,8 +1,10 @@
 //! Withdraw requests, from the chain's request to what the chain reports about the payout.
 //!
 //! A request that the free balance does not cover waits while the matcher groups that may hold
-//! more cancel orders, one group at a time. It is answered once there is enough, once no group
-//! is left to ask, or after `LedgerConfig::withdraw_blocks` chain blocks.
+//! more cancel orders, one group at a time. It is looked at again only when the group asked last
+//! answers (`Released`): then it is paid if there is enough or no group is left to ask, and
+//! otherwise the next group is asked. After `LedgerConfig::withdraw_blocks` chain blocks it is
+//! paid what is free. A deposit or a failed payout does not answer it early.
 
 use super::{Ledger, LedgerError, Outbound, Step};
 use clob_engine_core::{AccountId, GroupId, Message, Output};
@@ -23,6 +25,10 @@ pub struct Payout {
 
 /// A withdraw request the free balance did not cover, while matcher groups cancel orders for it.
 /// It holds no money: the answer debits what is free by then.
+///
+/// So it can be paid short while an order in another group still locks the asset: a second
+/// request may take the freed money first, and a group already asked is not asked again. The
+/// owner can send another request for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Waiting {
 	/// The requesting account.

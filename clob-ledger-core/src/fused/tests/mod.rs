@@ -1,6 +1,7 @@
 mod agents;
 mod amend;
 mod cancel;
+mod frozen;
 mod huge_tick;
 mod place;
 mod stops;
@@ -335,6 +336,21 @@ fn the_matcher_hears_the_chain_inputs_it_needs() {
 			MatcherInput::FeeAccountSet { account },
 		),
 		(Input::RunTriggeredStop, MatcherInput::RunTriggeredStop),
+		(
+			Input::Unfrozen {
+				epoch: 4,
+				ledger: vec![(account, QUOTE, 1)],
+			},
+			MatcherInput::Unfrozen { epoch: 4 },
+		),
+		(
+			Input::EmergencyWithdrawn {
+				who: account,
+				asset: QUOTE,
+				amount: 1,
+			},
+			MatcherInput::Advance,
+		),
 		(Input::TreasurySet { account }, MatcherInput::Advance),
 	] {
 		assert_eq!(forwarded(&input), expected);
@@ -362,31 +378,4 @@ fn a_record_the_ledger_refuses_changes_nothing() {
 		h.try_apply(Input::PlaceOrder(limit(acct(1), Side::Buy, 50, 1, 2))),
 		Err(FusedError::Ledger(LedgerError::TimeWentBack { .. }))
 	));
-}
-
-/// The ledger must refuse them itself: the matcher's refusal would come after the ledger
-/// applied the record.
-#[test]
-fn an_unsupported_input_is_refused_by_the_ledger() {
-	let mut h = Harness::listed();
-	h.deposit(acct(1), QUOTE, 1_000);
-	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
-	let who = acct(1);
-	let inputs = [
-		Input::EmergencyWithdrawn {
-			who,
-			asset: QUOTE,
-			amount: 1,
-		},
-		Input::Unfrozen {
-			epoch: 1,
-			ledger: vec![],
-		},
-	];
-	let seq = h.next_seq();
-	for input in inputs {
-		let refused = h.try_apply(input.clone());
-		let expected = FusedError::Ledger(LedgerError::Unsupported(seq));
-		assert_eq!(refused, Err(expected), "{input:?}");
-	}
 }

@@ -1,13 +1,14 @@
 //! The published engine 0.2.1. It has its own copies of every type, `clob-primitives`
 //! included, so records reach it as SCALE bytes and answers come back as `Debug` text.
 
+use super::skips::Skips;
 use clob_engine_core::{
 	lock::{lock_of, locked_asset},
 	AccountId, OrderId, Side,
 };
 use clob_engine_core_v02 as v02;
 use clob_ledger_core::{Payout, Record};
-use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
+use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
 use std::collections::BTreeMap;
 
@@ -27,13 +28,18 @@ impl Oracle {
 	/// The outputs or the error, as `Debug` text. 0.2.1 leaves its state unspecified after an
 	/// error (it has moved the chain cursor, say), so the state from before is put back.
 	pub fn apply(&mut self, record: &Record) -> Result<String, String> {
+		self.apply_except(record, &Skips::default())
+	}
+
+	/// `apply` without the outputs about skipped accounts.
+	pub fn apply_except(&mut self, record: &Record, skips: &Skips) -> Result<String, String> {
 		let bytes = record.encode();
 		let unread = &mut &bytes[..];
 		let record = v02::Record::decode(unread).expect("0.2.1 reads the record");
 		assert!(unread.is_empty(), "0.2.1 left bytes of the record unread");
 		let before = self.engine.clone();
 		match self.engine.apply(&record) {
-			Ok(outputs) => Ok(format!("{outputs:?}")),
+			Ok(outputs) => Ok(skips.text(&outputs)),
 			Err(error) => {
 				self.engine = before;
 				Err(format!("{error:?}"))
@@ -52,6 +58,19 @@ impl Oracle {
 
 	pub fn is_triggered(&self, id: OrderId) -> bool {
 		self.engine.is_triggered(id)
+	}
+
+	/// Every triggered stop that waits to run, by id, and whose it is.
+	pub fn queued(&self) -> Vec<(OrderId, AccountId)> {
+		let stops = self.engine.open_stops();
+		stops
+			.filter(|stop| self.engine.is_triggered(stop.id))
+			.map(|stop| (stop.id, AccountId(stop.account.0)))
+			.collect()
+	}
+
+	pub fn epoch(&self) -> Epoch {
+		self.engine.epoch()
 	}
 
 	/// Whether `id` still rests, or still waits as a stop.

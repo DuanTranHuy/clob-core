@@ -231,8 +231,7 @@ fn forwarded(input: &Input) -> MatcherInput {
 		Input::ModeChanged { mode } => MatcherInput::ModeChanged { mode },
 		Input::FeeAccountSet { account } => MatcherInput::FeeAccountSet { account },
 		Input::RunTriggeredStop => MatcherInput::RunTriggeredStop,
-		// Not supported yet: the ledger refuses the record before this point.
-		Input::Unfrozen { .. } => MatcherInput::Advance,
+		Input::Unfrozen { epoch, .. } => MatcherInput::Unfrozen { epoch },
 		// Only the ledger needs these. A user input gets here when the ledger answered it
 		// alone. Listed one by one, so that a new variant does not compile until it is placed.
 		Input::Deposited { .. }

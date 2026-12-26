@@ -28,6 +28,16 @@ impl Available {
 			.map(|((account, asset), amount)| (*account, *asset, *amount))
 	}
 
+	/// These balances; no key may come twice.
+	pub(crate) fn from_entries(entries: &[(AccountId, AssetKind, u128)]) -> Available {
+		let entries = entries
+			.iter()
+			.filter(|(_, _, amount)| *amount > 0)
+			.map(|(account, asset, amount)| ((*account, *asset), *amount))
+			.collect();
+		Available { entries }
+	}
+
 	/// Whether `account` has a free balance in any asset.
 	pub(crate) fn holds_any(&self, account: &AccountId) -> bool {
 		// `Native` sorts first, so an account's first entry is at or after it.
@@ -115,6 +125,8 @@ mod tests {
 		b.credit(&ALICE, AssetKind::Native, 2).unwrap();
 		b.credit(&ALICE, AssetKind::Native, 3).unwrap();
 		assert_eq!(a, b);
+		let entries = [(ALICE, AssetKind::Native, 5), (BOB, AssetKind::Native, 0)];
+		assert_eq!(a, Available::from_entries(&entries));
 		assert_eq!(a.encode(), b.encode());
 	}
 

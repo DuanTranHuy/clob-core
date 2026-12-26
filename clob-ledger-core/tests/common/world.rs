@@ -2,18 +2,21 @@
 
 use super::{
 	acct,
-	op::{Ask, Case, Change, Fault, NoncePick, Op, Place, StopPrice, Trigger},
+	op::{Ask, Case, Change, Disorder, Fault, NoncePick, Op, Place, StopPrice, Trigger},
 	ops::{market_config, DAY_MS, FULL, HOUR_MS, TRADERS},
 	oracle::Oracle,
+	skips::Skips,
 	FEES,
 };
 use clob_engine_core::{
-	AccountId, AgentId, Amend, CancelAll, CancelOrder, CancelTarget, OrderKind, PlaceOrder,
-	PlaceStop, Side, Signer, TimeInForce, Timestamp,
+	AccountId, AgentId, Amend, CancelAll, CancelOrder, CancelTarget, EngineMode, OrderKind,
+	PlaceOrder, PlaceStop, Side, Signer, TimeInForce, Timestamp,
 };
 use clob_ledger_core::{ApproveAgent, Input, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq, WithdrawId};
 use std::collections::BTreeMap;
+
+const ASSETS: [AssetKind; 3] = [AssetKind::Native, AssetKind::Asset(1), AssetKind::Asset(2)];
 
 /// Whether a stop, or an order whose kind and time in force let it rest.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +67,8 @@ struct World {
 	requests: WithdrawId,
 	/// 0.2.1 on the journal so far, to see the last prices, what is open, and which stops wait.
 	model: Oracle,
+	/// Where `model` may not be what the split is.
+	skips: Skips,
 }
 
 impl World {
@@ -115,6 +120,36 @@ impl World {
 			}
 			Ask::Exactly(amount) => amount,
 		}
+	}
+
+	/// The chain's ledger when a new epoch starts, sorted: all that 0.2.1 knows of, and `extra`
+	/// more for the traders. A trader with nothing is listed with zero.
+	fn chain_ledger(
+		&self,
+		extra: u128,
+		disorder: Option<Disorder>,
+	) -> Vec<(AccountId, AssetKind, u128)> {
+		let traders = (0..TRADERS).flat_map(|n| ASSETS.map(|asset| ((acct(n), asset), extra)));
+		let mut entries: BTreeMap<_, u128> = traders.collect();
+		for (key, (available, locked)) in self.model.balances() {
+			*entries.entry(key).or_default() += available + locked;
+		}
+		let mut ledger: Vec<_> = entries
+			.into_iter()
+			.map(|((account, asset), amount)| (account, asset, amount))
+			.collect();
+		match disorder {
+			Some(Disorder::Swapped(at)) => {
+				let at = at % (ledger.len() - 1);
+				ledger.swap(at, at + 1);
+			}
+			Some(Disorder::Repeated(at)) => {
+				let at = at % ledger.len();
+				ledger.insert(at, ledger[at]);
+			}
+			None => {}
+		}
+		ledger
 	}
 
 	fn marker(&mut self, inputs: u32) -> Draft {
@@ -361,6 +396,9 @@ impl World {
 					self.requests += 1;
 					self.requests - 1
 				});
+				if self.skips.request(id) {
+					return vec![];
+				}
 				let who = acct(account);
 				return self.announced(Input::WithdrawRequested {
 					id,
@@ -370,7 +408,9 @@ impl World {
 				});
 			}
 			Op::Outcome { pick, open, failed } => {
-				let counts = |id: &WithdrawId| !open || self.model.payout(*id).is_some();
+				let counts = |id: &WithdrawId| {
+					!self.skips.request(*id) && (!open || self.model.payout(*id).is_some())
+				};
 				let ids: Vec<_> = (0..=self.requests).filter(counts).collect();
 				// Without an open payout there is nothing to report.
 				let Some(id) = pick.checked_rem(ids.len()).map(|at| ids[at]) else {
@@ -401,7 +441,25 @@ impl World {
 				};
 				return self.announced(Input::MarketUpdated { id: market, config });
 			}
+			Op::Mode(EngineMode::Draining) if !self.skips.is_empty() => return vec![],
 			Op::Mode(mode) => return self.announced(Input::ModeChanged { mode }),
+			Op::Emergency { account, asset } => {
+				return self.announced(Input::EmergencyWithdrawn {
+					who: account,
+					asset,
+					amount: self.model.available(&account, asset),
+				})
+			}
+			Op::Unfreeze {
+				ahead,
+				extra,
+				disorder,
+			} => {
+				return self.announced(Input::Unfrozen {
+					epoch: self.model.epoch() + ahead,
+					ledger: self.chain_ledger(extra, disorder),
+				})
+			}
 			Op::Treasury(n) => return self.announced(Input::TreasurySet { account: acct(n) }),
 			Op::FeeAccount(account) => return self.announced(Input::FeeAccountSet { account }),
 			Op::Settled => {
@@ -506,8 +564,7 @@ impl Case {
 			asset: AssetKind::Native,
 			amount: 1,
 		});
-		let assets = [AssetKind::Native, AssetKind::Asset(1), AssetKind::Asset(2)];
-		for (n, asset) in (0..TRADERS).flat_map(|n| assets.map(|asset| (n, asset))) {
+		for (n, asset) in (0..TRADERS).flat_map(|n| ASSETS.map(|asset| (n, asset))) {
 			inputs.push(Input::Deposited {
 				who: acct(n),
 				asset,
@@ -546,6 +603,7 @@ impl Case {
 			block: 0,
 			requests: 0,
 			model: Oracle::new(self.fill_cap),
+			skips: Skips::default(),
 		};
 		for input in self.setup() {
 			let drafts = if input.is_chain() {
@@ -598,6 +656,7 @@ impl Case {
 		let _ = world.model.apply(&record);
 		if apply(&record)? {
 			world.last_seq = record.seq;
+			world.skips.note(&record);
 			if let Input::PlaceStop(stop) = &record.input {
 				world.sent.push(Sent {
 					id: record.seq,

@@ -8,14 +8,20 @@
 //! 0.2.1, and one that withdraws would not get the fees that still wait. That difference is by
 //! design, so it is excluded here.
 //!
+//! While frozen, any account but [`FULL`] may take an emergency withdrawal. What that lets differ,
+//! and for how long, is in `skips.rs`. Until the next epoch `world.rs` leaves out two things that
+//! would make the difference last: a mode change to `Draining`, from where trading could start
+//! again without a new epoch (the chain never does that), and records that name a withdraw request
+//! that only one side may have paid.
+//!
 //! `RunTriggeredStop` records come from [`Timed::turn`], as a sequencer sends them, and from
 //! [`Op::Run`], which does not look whether there is anything to run.
 
 use super::{
 	acct, config,
 	op::{
-		Amending, Ask, Case, Change, Fault, NoncePick, Op, Place, StopPrice, Stopping, Timed,
-		Trigger,
+		Amending, Ask, Case, Change, Disorder, Fault, NoncePick, Op, Place, StopPrice, Stopping,
+		Timed, Trigger,
 	},
 	FEES,
 };
@@ -348,6 +354,30 @@ fn outcome() -> impl Strategy<Value = Op> {
 		.prop_map(|(pick, open, failed)| Op::Outcome { pick, open, failed })
 }
 
+fn emergency() -> impl Strategy<Value = Op> {
+	let traders: Vec<_> = (0..TRADERS).map(acct).collect();
+	let account = prop_oneof![9 => select(traders), 1 => select(vec![FEES, OTHER_FEES])];
+	(account, asset()).prop_map(|(account, asset)| Op::Emergency { account, asset })
+}
+
+fn unfreeze() -> impl Strategy<Value = Op> {
+	let ahead = prop_oneof![8 => Just(1u32), 1 => Just(0), 1 => Just(2)];
+	let disorder = prop_oneof![
+		any::<usize>().prop_map(Disorder::Swapped),
+		any::<usize>().prop_map(Disorder::Repeated),
+	];
+	(
+		ahead,
+		select(vec![0u128, 0, 5_000]),
+		prop::option::weighted(0.1, disorder),
+	)
+		.prop_map(|(ahead, extra, disorder)| Op::Unfreeze {
+			ahead,
+			extra,
+			disorder,
+		})
+}
+
 fn chain() -> impl Strategy<Value = Op> {
 	let amount = prop_oneof![1 => Just(0u128), 9 => 1u128..20_000];
 	prop_oneof![
@@ -395,6 +425,11 @@ struct Weights {
 	updates: u32,
 	/// Withdrawals, and as often again the outcome of one.
 	withdrawals: u32,
+	/// Mode changes to `Frozen`.
+	freezes: u32,
+	/// Emergency withdrawals and new epochs, frozen or not.
+	emergencies: u32,
+	unfreezes: u32,
 }
 
 fn op(weights: Weights) -> impl Strategy<Value = Op> {
@@ -422,6 +457,9 @@ fn op(weights: Weights) -> impl Strategy<Value = Op> {
 		weights.updates => prop_oneof![2 => update(), 1 => mode()],
 		weights.withdrawals => withdraw(),
 		weights.withdrawals => outcome(),
+		weights.freezes => Just(Op::Mode(EngineMode::Frozen)),
+		weights.emergencies => emergency(),
+		weights.unfreezes => unfreeze(),
 		12 => cancel(),
 		3 => cancel_all,
 		6 => grant(),
@@ -480,7 +518,7 @@ fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<V
 		)
 }
 
-/// For a journal of everything, one about amends, one about stops, and one about withdrawals.
+/// For a journal of everything, and for one each about amends, stops, withdrawals, and epochs.
 const MIXED: Weights = Weights {
 	amends: 12,
 	stops: 6,
@@ -488,6 +526,9 @@ const MIXED: Weights = Weights {
 	ladders: 2,
 	updates: 1,
 	withdrawals: 3,
+	freezes: 1,
+	emergencies: 1,
+	unfreezes: 4,
 };
 const MANY_AMENDS: Weights = Weights {
 	amends: 40,
@@ -507,6 +548,18 @@ const MANY_WITHDRAWALS: Weights = Weights {
 	stops: 25,
 	ladders: 25,
 	withdrawals: 40,
+	..MIXED
+};
+
+/// About one new epoch per journal, and one or two emergency withdrawals per freeze.
+const MANY_EPOCHS: Weights = Weights {
+	stops: 25,
+	trades_at: 10,
+	ladders: 25,
+	withdrawals: 10,
+	freezes: 7,
+	emergencies: 14,
+	unfreezes: 12,
 	..MIXED
 };
 
@@ -550,4 +603,14 @@ pub fn withdraw_case() -> impl Strategy<Value = Case> {
 /// `prompt_fee_case` with two withdrawals for every three orders.
 pub fn prompt_fee_withdraw_case() -> impl Strategy<Value = Case> {
 	case(1, vec![1], MANY_WITHDRAWALS)
+}
+
+/// `any_case` with a freeze now and then, and what may come with it.
+pub fn epoch_case() -> impl Strategy<Value = Case> {
+	case(0, ANY_INTERVAL.to_vec(), MANY_EPOCHS)
+}
+
+/// `prompt_fee_case` with a freeze now and then.
+pub fn prompt_fee_epoch_case() -> impl Strategy<Value = Case> {
+	case(1, vec![1], MANY_EPOCHS)
 }

@@ -1,13 +1,10 @@
-//! Stop orders on the paths where the engine cancels on its own initiative, and in the
-//! snapshot.
+//! Stop orders in the snapshot.
 
 use super::{
-	stops::{funded, locked, placed, queue, stop},
+	stops::{funded, placed, queue, stop},
 	*,
 };
-use crate::{
-	decode_snapshot, encode_snapshot, Balance, CancelOrder, CancelReason, CancelTarget, StopKind,
-};
+use crate::{decode_snapshot, encode_snapshot, CancelOrder, CancelReason, CancelTarget, StopKind};
 use scale_codec::{Decode, Encode};
 
 fn stop_cancelled(stop_id: u64, n: u8, reason: CancelReason) -> Output {
@@ -17,109 +14,6 @@ fn stop_cancelled(stop_id: u64, n: u8, reason: CancelReason) -> Output {
 		market: 0,
 		reason,
 	}
-}
-
-#[test]
-fn emergency_withdraw_cancels_stops_locking_asset() {
-	let mut h = funded();
-	let buy = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
-	);
-	let sell = placed(
-		&mut h,
-		stop(acct(1), Side::Sell, StopKind::Market, 45, 0, 1, 2),
-	);
-	let queued = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Market, 60, 0, 1, 3),
-	);
-	queue(&mut h, queued);
-	let other = placed(
-		&mut h,
-		stop(acct(2), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
-	);
-	let order = h.next_seq();
-	h.place(limit(acct(1), Side::Buy, 45, 1, 4));
-	h.freeze();
-	let outputs = h.apply(Input::EmergencyWithdrawn {
-		who: acct(1),
-		asset: QUOTE,
-		amount: 1_000_000,
-	});
-	// Everything of the account that locks quote, newest first; the base stop stays.
-	assert_eq!(
-		outputs,
-		vec![
-			Output::OrderCancelled {
-				order_id: order,
-				account: acct(1),
-				market: 0,
-				remaining_lots: 1,
-				reason: CancelReason::Emergency
-			},
-			stop_cancelled(queued, 1, CancelReason::Emergency),
-			stop_cancelled(buy, 1, CancelReason::Emergency),
-		]
-	);
-	assert_eq!(h.engine.balance(&acct(1), QUOTE), Balance::default());
-	assert_eq!(locked(&h, 1, BASE), 100);
-	assert!(h.engine.triggered.is_empty());
-	assert_eq!(
-		h.engine.open_stops().map(|s| s.id).collect::<Vec<_>>(),
-		[sell, other]
-	);
-	assert!(locked(&h, 2, QUOTE) > 0);
-}
-
-#[test]
-fn unfreeze_cancels_stops() {
-	let mut h = funded();
-	placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
-	);
-	let queued = placed(
-		&mut h,
-		stop(acct(2), Side::Sell, StopKind::Market, 45, 0, 1, 1),
-	);
-	queue(&mut h, queued);
-	h.freeze();
-	// Frozen: the stops wait, still holding their locks.
-	assert_eq!(h.engine.open_stops().count(), 2);
-	let outputs = h.apply(Input::Unfrozen {
-		epoch: 1,
-		ledger: vec![(acct(1), QUOTE, 5_000)],
-	});
-	assert_eq!(outputs, vec![Output::EpochReset { epoch: 1 }]);
-	assert_eq!(h.engine.open_stops().count(), 0);
-	assert!(h.engine.stops_by_trigger.is_empty());
-	assert!(h.engine.triggered.is_empty());
-	assert!(h.engine.by_account.is_empty() && h.engine.by_nonce.is_empty());
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 0);
-	assert_eq!(
-		h.engine.balance(&acct(1), QUOTE),
-		Balance {
-			available: 5_000,
-			locked: 0
-		}
-	);
-	assert_eq!(h.engine.balance(&acct(2), BASE), Balance::default());
-	// The old stop is gone, and the new epoch takes stops again.
-	let outputs = h.apply(Input::CancelOrder(CancelOrder {
-		account: acct(1),
-		market: 0,
-		target: CancelTarget::Nonce(1),
-		signer: Signer::Account,
-	}));
-	assert!(matches!(
-		outputs.as_slice(),
-		[Output::CancelRejected { .. }]
-	));
-	placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2),
-	);
 }
 
 #[test]

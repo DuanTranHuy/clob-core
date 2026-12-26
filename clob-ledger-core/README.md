@@ -5,13 +5,17 @@ events of the chain that holds the money. Matching is the job of
 [`clob-engine-core`](../clob-engine-core).
 
 **Not released yet.** The name and the API may still change. For now it applies agent approvals
-and revocations, orders, stops, amends, cancels, what a matcher returns, and the chain inputs
-except `EmergencyWithdrawn` and `Unfrozen`, which are errors.
+and revocations, orders, stops, amends, cancels, what a matcher returns, and every chain input.
 
 A withdrawal that the free balance does not cover makes the ledger ask the matchers to cancel
-orders, one matcher group at a time. It is answered with what is free once that is enough, once no
-group is left to ask, or after `LedgerConfig::withdraw_blocks` chain blocks. In `Fused` the answer
-is always in the record of the request.
+orders, one matcher group at a time. The ledger looks at the request again only when the group it
+asked answers, and pays it if there is enough or no group is left to ask. After
+`LedgerConfig::withdraw_blocks` chain blocks it pays what is free. A deposit or a failed payout does
+not answer a waiting request early. In `Fused` the answer is always in the record of the request.
+
+While the exchange is frozen nothing trades. `EmergencyWithdrawn` zeroes a free balance.
+`Unfrozen` starts a new epoch: every order, stop, and open withdrawal is dropped, and the balances
+come from the chain. Markets, last prices, nonces, and agent grants stay.
 
 `Ledger` alone matches nothing. `Fused` joins it with the matcher in one process, on one journal.
 A trade that reaches the trigger of a waiting stop queues that stop. While `Fused::has_triggered`
