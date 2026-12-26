@@ -16,6 +16,9 @@
 //! with it, and could then trade again without a new epoch. The split stays frozen until
 //! `Unfrozen`, by design. The chain never sends that change.
 //!
+//! No journal has a `WithdrawRejected`. 0.2.1 ignores it for any request, and the split refuses it
+//! for one that is paid or still waits.
+//!
 //! `RunTriggeredStop` records come from [`Timed::turn`], as a sequencer sends them, and from
 //! [`Op::Run`], which does not look whether there is anything to run.
 

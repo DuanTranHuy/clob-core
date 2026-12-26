@@ -116,6 +116,10 @@ pub enum LedgerError {
 	/// `WithdrawRequested` for an id that still waits for its answer or whose payout is open.
 	#[error("withdraw request {0} already exists")]
 	DuplicateWithdrawal(WithdrawId),
+	/// `WithdrawRejected` for a request that still waits for its answer or whose payout is open.
+	/// The chain rejects only a request that was answered with zero.
+	#[error("withdraw request {0} was rejected, but it is not answered with zero")]
+	WrongRejection(WithdrawId),
 	/// An input that only applies while the exchange is frozen.
 	#[error("the input needs the exchange to be frozen")]
 	NotFrozen,
@@ -305,6 +309,7 @@ impl Ledger {
 			} => step = self.withdraw_requested(*id, who, *asset, *amount)?,
 			Input::Withdrawn { id } => self.withdrawn(*id)?,
 			Input::WithdrawFailed { id } => self.withdraw_failed(*id)?,
+			Input::WithdrawRejected { id } => self.withdraw_rejected(*id)?,
 			Input::ChainBlock { number, .. } => step = self.end_waits(*number)?,
 			Input::Returns(returns) => step = self.receive(returns)?,
 			Input::EmergencyWithdrawn { who, asset, .. } => {
@@ -313,11 +318,9 @@ impl Ledger {
 			Input::Unfrozen { epoch, ledger } => {
 				step.outputs.push(self.unfrozen(*epoch, ledger)?);
 			}
-			// Only a matcher knows which stops triggered. The other two only move the cursor; they
-			// are journalled for the projection.
-			Input::RunTriggeredStop
-			| Input::WithdrawRejected { .. }
-			| Input::BatchSettled { .. } => {}
+			// Only a matcher knows which stops triggered. A settled batch only moves the cursor; it
+			// is journalled for the projection.
+			Input::RunTriggeredStop | Input::BatchSettled { .. } => {}
 		}
 		Ok(step)
 	}

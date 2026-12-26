@@ -382,6 +382,31 @@ fn a_waiting_request_is_a_duplicate_and_has_no_outcome() {
 	);
 }
 
+/// The chain rejects only what was answered with zero. The harness checks that a refusal
+/// changes nothing.
+#[test]
+fn a_rejection_is_only_for_a_request_answered_with_zero() {
+	let mut h = two_groups();
+	h.apply(request(1, 600));
+	h.apply(request(2, 60));
+	h.apply(request(3, 0));
+	let reject = |id| Input::WithdrawRejected { id };
+	assert!(h.ledger.waiting(1).is_some() && h.ledger.payout(2).is_some());
+	for id in [1, 2] {
+		assert_eq!(
+			h.try_apply(reject(id)),
+			Err(LedgerError::WrongRejection(id))
+		);
+	}
+	// Request 3 got nothing, 2 is settled by then, and nobody sent 4.
+	h.apply(Input::Withdrawn { id: 2 });
+	for id in [3, 2, 4] {
+		let expected = h.ledger_after_a_record();
+		assert_eq!(h.apply(reject(id)), Step::default());
+		assert_eq!(h.ledger, expected);
+	}
+}
+
 /// The payout stays open when the credit fails; the harness checks it.
 #[test]
 fn a_failed_payout_that_overflows_changes_nothing() {

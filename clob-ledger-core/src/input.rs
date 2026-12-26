@@ -190,7 +190,8 @@ pub enum Input {
 		/// How many chain inputs of this block follow.
 		inputs: u32,
 	},
-	/// The pallet rejected a withdraw request (a zero answer settled). The ledger ignores it.
+	/// The pallet rejected a withdraw request (a zero answer settled). It changes nothing, but
+	/// for a request that is paid or still waits it is an error.
 	WithdrawRejected {
 		/// The request id.
 		id: WithdrawId,

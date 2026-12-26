@@ -166,6 +166,16 @@ impl Ledger {
 		Ok(())
 	}
 
+	/// The pallet rejected the request, which it does only for an answer of zero. That left
+	/// nothing here, so there is nothing to do. If money is out for the request, or it still
+	/// waits, the two sides disagree.
+	pub(super) fn withdraw_rejected(&self, id: WithdrawId) -> Result<(), LedgerError> {
+		if self.payouts.contains_key(&id) || self.waiting.contains_key(&id) {
+			return Err(LedgerError::WrongRejection(id));
+		}
+		Ok(())
+	}
+
 	/// Pays `min(amount, free balance)`, debited now so that it cannot be traded while the batch
 	/// settles, and says so. Zero opens no payout.
 	fn pay(
