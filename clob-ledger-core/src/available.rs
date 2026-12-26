@@ -21,6 +21,15 @@ impl Available {
 			.unwrap_or_default()
 	}
 
+	/// Whether `account` has a free balance in any asset.
+	pub(crate) fn holds_any(&self, account: &AccountId) -> bool {
+		// `Native` sorts first, so an account's first entry is at or after it.
+		self.entries
+			.range((*account, AssetKind::Native)..)
+			.next()
+			.is_some_and(|((owner, _), _)| owner == account)
+	}
+
 	/// What the balance would be after a credit of `amount`.
 	pub(crate) fn after_credit(
 		&self,

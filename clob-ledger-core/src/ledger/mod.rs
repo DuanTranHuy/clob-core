@@ -1,15 +1,19 @@
 //! The single-threaded account state machine. `Ledger::apply` takes records in `seq` order
 //! and returns what happened. It never does I/O and never reads a clock.
 
+mod agents;
 mod chain;
+mod nonces;
 #[cfg(test)]
 mod tests;
 
+pub use agents::AgentGrant;
 pub use chain::ChainCursor;
 
-use crate::{Available, Input, Record, Routes};
+use crate::{nonce::NonceWindow, Available, Input, Record, Routes};
 use clob_engine_core::{
-	hash::keccak256, AccountId, BalanceError, EngineMode, GroupId, Message, Output, Timestamp,
+	hash::keccak256, AccountId, AgentId, BalanceError, EngineMode, GroupId, Message, Output,
+	Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
 use scale_codec::Encode;
@@ -171,6 +175,8 @@ pub struct Ledger {
 	fee_account: Option<AccountId>,
 	markets: BTreeMap<MarketId, MarketConfig>,
 	available: Available,
+	nonces: BTreeMap<AccountId, NonceWindow>,
+	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
 	chain: Option<ChainCursor>,
 	/// Configuration, not state: left out of the encoding (and of `state_hash`). Whoever
 	/// replays the records sets it with `with_config`.
@@ -211,6 +217,7 @@ impl Ledger {
 
 	/// Runs the input's handler. A handler that fails must not have changed anything.
 	fn dispatch(&mut self, record: &Record) -> Result<Step, LedgerError> {
+		let mut step = Step::default();
 		match &record.input {
 			Input::MarketCreated {
 				id,
@@ -232,6 +239,12 @@ impl Ledger {
 			Input::ModeChanged { mode } => self.mode_changed(*mode),
 			Input::TreasurySet { account } => self.treasury = Some(*account),
 			Input::FeeAccountSet { account } => self.fee_account = Some(*account),
+			Input::ApproveAgent(approve) => {
+				step.outputs = self.approve_agent(record.timestamp, approve);
+			}
+			Input::RevokeAgent(revoke) => {
+				step.outputs = self.revoke_agent(record.timestamp, revoke);
+			}
 			// These only move the chain cursor; the last two are journalled for the
 			// projection.
 			Input::ChainBlock { .. }
@@ -240,8 +253,6 @@ impl Ledger {
 			Input::PlaceOrder(_)
 			| Input::CancelOrder(_)
 			| Input::CancelAll(_)
-			| Input::ApproveAgent(_)
-			| Input::RevokeAgent(_)
 			| Input::Amend(_)
 			| Input::PlaceStop(_)
 			| Input::RunTriggeredStop
@@ -252,7 +263,7 @@ impl Ledger {
 			| Input::Unfrozen { .. }
 			| Input::Returns(_) => return Err(LedgerError::Unsupported(record.seq)),
 		}
-		Ok(Step::default())
+		Ok(step)
 	}
 
 	/// Keccak-256 of the SCALE-encoded state. Equal states have equal hashes.

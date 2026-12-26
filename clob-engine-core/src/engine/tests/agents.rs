@@ -1,9 +1,7 @@
 use super::*;
 use crate::{
-	decode_snapshot, encode_snapshot,
-	engine::agents::{MAX_AGENTS, MAX_AGENT_TTL_MS},
-	AgentGrant, AgentId, AgentKey, ApproveAgent, CancelAll, CancelOrder, CancelTarget,
-	RejectReason, RevokeAgent, Signer,
+	decode_snapshot, encode_snapshot, AgentGrant, AgentId, AgentKey, ApproveAgent, CancelAll,
+	CancelOrder, CancelTarget, RejectReason, RevokeAgent, Signer,
 };
 
 const DAY_MS: u64 = 86_400_000;
@@ -145,98 +143,6 @@ fn agent_for_other_account_rejects_unknown_agent() {
 }
 
 #[test]
-fn approve_expiry_bounds() {
-	let mut h = funded();
-	let rejected = |nonce, agent_id| {
-		vec![Output::AgentRejected {
-			account: acct(1),
-			agent_id,
-			nonce,
-			reason: RejectReason::InvalidAgentExpiry,
-		}]
-	};
-	// Expiry at the record's timestamp is already past.
-	let input = approve(&h, acct(1), agent(1), 0, 1);
-	assert_eq!(h.apply(input), rejected(1, agent(1)));
-	let past = Input::ApproveAgent(ApproveAgent {
-		account: acct(1),
-		key_type: 1,
-		agent_id: agent(2),
-		expiry: h.now - 1,
-		nonce: 2,
-		agent_key: key(2),
-	});
-	assert_eq!(h.apply(past), rejected(2, agent(2)));
-	// One ms over 30 days.
-	let input = approve(&h, acct(1), agent(3), MAX_AGENT_TTL_MS + 1, 3);
-	assert_eq!(h.apply(input), rejected(3, agent(3)));
-	// Exactly 30 days.
-	assert_eq!(MAX_AGENT_TTL_MS, 30 * DAY_MS);
-	let input = approve(&h, acct(1), agent(4), MAX_AGENT_TTL_MS, 4);
-	assert!(matches!(h.apply(input)[..], [Output::AgentApproved { .. }]));
-	assert_eq!(h.engine.agents_of(&acct(1)).count(), 1);
-}
-
-#[test]
-fn fifth_agent_rejects_too_many_after_pruning_expired() {
-	let mut h = funded();
-	assert_eq!(MAX_AGENTS, 4);
-	// Agent 1 lives 5 ms; agents 2-4 live a day.
-	let input = approve(&h, acct(1), agent(1), 5, 1);
-	h.apply(input);
-	for n in 2..=4u8 {
-		let input = approve(&h, acct(1), agent(n), DAY_MS, u64::from(n));
-		h.apply(input);
-	}
-	let input = approve(&h, acct(1), agent(5), DAY_MS, 5);
-	assert_eq!(
-		h.apply(input),
-		vec![Output::AgentRejected {
-			account: acct(1),
-			agent_id: agent(5),
-			nonce: 5,
-			reason: RejectReason::TooManyAgents,
-		}]
-	);
-	// Re-approving a held key does not need a free slot.
-	let input = approve(&h, acct(1), agent(2), DAY_MS, 6);
-	assert!(matches!(h.apply(input)[..], [Output::AgentApproved { .. }]));
-	// Once agent 1 expires, its slot is free.
-	h.now += 10;
-	let input = approve(&h, acct(1), agent(5), DAY_MS, 7);
-	assert!(matches!(h.apply(input)[..], [Output::AgentApproved { .. }]));
-	let ids: Vec<AgentId> = live_agents(&h, acct(1))
-		.into_iter()
-		.map(|(id, _)| id)
-		.collect();
-	assert_eq!(ids, vec![agent(2), agent(3), agent(4), agent(5)]);
-	// Other accounts have their own slots.
-	let input = approve(&h, acct(2), agent(1), DAY_MS, 1);
-	assert!(matches!(h.apply(input)[..], [Output::AgentApproved { .. }]));
-}
-
-#[test]
-fn reapprove_replaces_expiry() {
-	let mut h = funded();
-	let input = approve(&h, acct(1), agent(7), DAY_MS, 1);
-	h.apply(input);
-	let input = approve(&h, acct(1), agent(7), 2 * DAY_MS, 2);
-	let expiry = h.now + 2 * DAY_MS;
-	h.apply(input);
-	assert_eq!(
-		live_agents(&h, acct(1)),
-		vec![(
-			agent(7),
-			AgentGrant {
-				key_type: 1,
-				expiry,
-				key: key(7),
-			}
-		)]
-	);
-}
-
-#[test]
 fn revoke_by_account_and_by_agent_itself() {
 	let mut h = funded();
 	for n in 1..=3u8 {
@@ -284,30 +190,6 @@ fn revoke_by_account_and_by_agent_itself() {
 	assert_eq!(ids, vec![agent(3)]);
 	let outputs = h.place(by_agent(limit(acct(1), Side::Buy, 50, 1, 20), agent(2)));
 	assert_eq!(reject_reason(&outputs), Some(RejectReason::UnknownAgent));
-}
-
-#[test]
-fn revoke_unknown_is_ok() {
-	let mut h = funded();
-	assert_eq!(
-		h.apply(revoke(acct(1), agent(9), 1, Signer::Account)),
-		vec![Output::AgentRevoked {
-			account: acct(1),
-			agent_id: agent(9)
-		}]
-	);
-	assert_eq!(h.engine.agents_of(&acct(1)).count(), 0);
-	// Revoking the last grant leaves no trace in the state.
-	let before = h.engine.state_hash();
-	let mut h2 = funded();
-	let input = approve(&h2, acct(1), agent(9), DAY_MS, 1);
-	h2.apply(input);
-	h2.apply(revoke(acct(1), agent(9), 2, Signer::Account));
-	let mut h3 = funded();
-	h3.apply(revoke(acct(1), agent(9), 1, Signer::Account));
-	h3.apply(revoke(acct(1), agent(9), 2, Signer::Account));
-	assert_eq!(h2.engine.state_hash(), h3.engine.state_hash());
-	assert_ne!(before, h2.engine.state_hash());
 }
 
 #[test]

@@ -1,5 +1,6 @@
-//! The account ledger of a spot exchange. It owns the free balances and applies the inputs of
-//! the chain that holds the money; `clob-engine-core` does the matching.
+//! The account ledger of a spot exchange. It owns the free balances, the nonces, and the agent
+//! grants, and applies the inputs of the chain that holds the money; `clob-engine-core` does
+//! the matching.
 //!
 //! # Determinism
 //!
@@ -15,11 +16,12 @@
 mod available;
 mod input;
 mod ledger;
+mod nonce;
 mod routes;
 
 pub use available::Available;
 pub use input::{ApproveAgent, Input, Record, Returns, RevokeAgent};
-pub use ledger::{ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Step};
+pub use ledger::{AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Step};
 pub use routes::Routes;
 
 /// Compiles and runs the examples in the README with `cargo test --doc`.

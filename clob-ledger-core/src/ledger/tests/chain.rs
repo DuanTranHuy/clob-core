@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ApproveAgent, ChainCursor, LedgerConfig, Returns, RevokeAgent, Routes};
+use crate::{ChainCursor, LedgerConfig, Returns, Routes};
 use clob_engine_core::{
 	Amend, BalanceError, CancelAll, CancelOrder, CancelTarget, EngineMode, OrderKind, PlaceOrder,
 	PlaceStop, Side, Signer, StopKind, TimeInForce,
@@ -395,20 +395,6 @@ fn an_unhandled_input_is_unsupported() {
 		Input::CancelAll(CancelAll {
 			account: who,
 			market: None,
-			nonce: 1,
-			signer,
-		}),
-		Input::ApproveAgent(ApproveAgent {
-			account: who,
-			key_type: 1,
-			agent_id: [2; 32],
-			expiry: 2_000,
-			nonce: 1,
-			agent_key: [3; 65],
-		}),
-		Input::RevokeAgent(RevokeAgent {
-			account: who,
-			agent_id: [2; 32],
 			nonce: 1,
 			signer,
 		}),

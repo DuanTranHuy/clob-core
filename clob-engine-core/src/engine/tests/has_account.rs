@@ -2,18 +2,6 @@ use super::*;
 use crate::RejectReason;
 
 #[test]
-fn an_account_is_known_once_it_holds_any_asset() {
-	let mut h = Harness::listed();
-	// Neighbours on both sides in the balance map must not count for account 2.
-	h.deposit(acct(1), BASE, 5);
-	h.deposit(acct(3), QUOTE, 5);
-	assert!(h.engine.has_account(&acct(1)), "base only");
-	assert!(h.engine.has_account(&acct(3)), "quote only");
-	assert!(!h.engine.has_account(&acct(2)));
-	assert!(!h.engine.has_account(&acct(4)));
-}
-
-#[test]
 fn an_emptied_account_that_signed_before_stays_known() {
 	let mut h = Harness::listed();
 	h.deposit(acct(1), BASE, 100);
