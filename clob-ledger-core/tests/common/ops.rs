@@ -7,8 +7,8 @@
 //! once per interval, so a fee account that trades could spend less than in 0.2.1. That
 //! difference is by design, so it is excluded here.
 //!
-//! A trade that reaches the trigger of a waiting stop is not supported yet, so `World` leaves the
-//! order or amend that would make it out of the journal.
+//! `RunTriggeredStop` records come from [`Timed::turn`], as a sequencer sends them, and from
+//! [`Op::Run`], which does not look whether there is anything to run.
 
 use super::{acct, config, FEES};
 use clob_engine_core::{AccountId, EngineMode, OrderKind, Side, StopKind, TimeInForce};
@@ -72,13 +72,29 @@ pub struct Place {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum Trigger {
+	/// This many ticks from the last price, on the side where the stop waits. At zero and below
+	/// the stop would trigger at once.
+	Away(i64),
+	At(u64),
+}
+
+/// The limit price of a stop, or what a stop-market gives instead of one.
+#[derive(Clone, Copy, Debug)]
+pub enum StopPrice {
+	/// This many ticks past the trigger.
+	Past(i64),
+	At(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Stopping {
 	pub(super) account: u8,
 	pub(super) market: MarketId,
 	pub(super) side: Side,
 	pub(super) kind: StopKind,
-	pub(super) trigger: u64,
-	pub(super) price: u64,
+	pub(super) trigger: Trigger,
+	pub(super) price: StopPrice,
 	pub(super) qty: u64,
 	pub(super) nonce: NoncePick,
 	/// As in [`Place`].
@@ -92,8 +108,8 @@ pub enum Change {
 	/// The price the order was placed at, and at least one lot but, unless it had only one,
 	/// fewer than it was placed with.
 	Fewer(u64),
-	/// This many lots, at the last price the first band allows on the order's side, so that it
-	/// meets most of what rests opposite it.
+	/// This many lots, at the last price the band allows on the order's side, so that it meets
+	/// most of what rests opposite it.
 	Across(u64),
 	To {
 		price: u64,
@@ -106,6 +122,8 @@ pub struct Amending {
 	/// Counted back (modulo) from the last order sent that may rest: the older an order, the
 	/// likelier it is gone.
 	pub(super) back: usize,
+	/// Counts only those that are still open.
+	pub(super) open: bool,
 	/// Names a stop, which no amend may change, instead of an order.
 	pub(super) a_stop: bool,
 	/// As this account instead of the owner.
@@ -143,9 +161,32 @@ pub enum Op {
 	Place(Place),
 	PlaceStop(Stopping),
 	Amend(Amending),
+	/// A trade next to the trigger of a waiting stop: `maker` rests an order and `taker` meets
+	/// it with an IOC order. What already rests may trade first.
+	TradeAt {
+		/// Which stop, counted (modulo) from the one nearest to the last price.
+		pick: usize,
+		/// Ticks past the trigger: 0 is the first price that reaches it, -1 the last that does
+		/// not.
+		past: i64,
+		maker: u8,
+		taker: u8,
+		maker_side: Side,
+		qty: u64,
+	},
+	/// Rests two lots on each side at 1, 2, and 3 ticks from the last price: something for
+	/// amends and triggered stops to trade with, so that one stop can trigger the next.
+	Ladder {
+		account: u8,
+		market: MarketId,
+	},
+	/// Runs the next triggered stop, if there is one.
+	Run,
 	/// Cancels the `pick`-th order or stop sent so far (modulo).
 	Cancel {
 		pick: usize,
+		/// Counts only the triggered stops that wait to run, if there are any.
+		queued: bool,
 		by_nonce: bool,
 		/// As this account instead of the owner.
 		stranger: Option<u8>,
@@ -154,6 +195,8 @@ pub enum Op {
 	},
 	CancelAll {
 		account: u8,
+		/// For the owner of the triggered stop that waits first, if one waits, instead.
+		queued: bool,
 		market: Option<MarketId>,
 		nonce: NoncePick,
 		agent: Option<u8>,
@@ -194,11 +237,13 @@ pub enum Op {
 	Fault(Fault),
 }
 
-/// An `Op` and how long after the last record it comes.
+/// An `Op`, how long after the last record it comes, and what runs after it.
 #[derive(Clone, Copy, Debug)]
 pub struct Timed {
 	pub(super) wait: u64,
 	pub(super) op: Op,
+	/// At most this many `RunTriggeredStop` records follow, while a stop waits to run.
+	pub(super) turn: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +259,10 @@ pub struct Case {
 	pub(super) both_markets: bool,
 	/// What each trader starts with of every asset.
 	pub(super) wealth: u128,
+	/// Whether two traders start with an [`Op::Ladder`] in each market.
+	pub(super) depth: bool,
+	/// Triggered stops get their turn only after every so many steps, so that some wait long.
+	pub(super) turn_every: usize,
 	pub(super) steps: Vec<Timed>,
 }
 
@@ -292,41 +341,36 @@ fn place() -> impl Strategy<Value = Op> {
 
 fn stop() -> impl Strategy<Value = Op> {
 	let side = select(vec![Side::Buy, Side::Sell]);
-	// How far past the listing price of 50 the trigger is, on the side where the stop waits.
-	// Zero and less is where it would trigger at once, unless the market has moved.
-	let away = prop_oneof![4 => 1i64..=5, 6 => 5i64..=12, 2 => -4i64..=0];
-	let trigger = (side, away).prop_map(|(side, away)| {
-		let ticks = match side {
-			Side::Buy => 50 + away,
-			Side::Sell => 50 - away,
-		};
-		(side, ticks.unsigned_abs())
-	});
-	let odd_trigger = (
-		select(vec![Side::Buy, Side::Sell]),
-		select(vec![0, 1, u64::MAX]),
-	);
-	let price = prop_oneof![30 => 40u64..=60, 1 => Just(0), 1 => Just(u64::MAX)];
+	let away = prop_oneof![8 => 1i64..=4, 4 => 5i64..=12, 2 => -4i64..=0];
+	let odd = select(vec![0, 1, u64::MAX]);
+	let trigger = prop_oneof![30 => away.prop_map(Trigger::Away), 1 => odd.prop_map(Trigger::At)];
+	let price = prop_oneof![
+		20 => (-1i64..=4).prop_map(StopPrice::Past),
+		10 => (40u64..=60).prop_map(StopPrice::At),
+		2 => select(vec![0, u64::MAX]).prop_map(StopPrice::At),
+	];
 	let no_price = prop_oneof![20 => Just(0u64), 1 => Just(50u64)];
 	let kind = prop_oneof![
 		1 => price.prop_map(|price| (StopKind::Limit, price)),
-		1 => no_price.prop_map(|price| (StopKind::Market, price)),
+		1 => no_price.prop_map(|price| (StopKind::Market, StopPrice::At(price))),
 	];
 	// The larger ones are more than a poor account can pay for.
 	let qty = prop_oneof![24 => 1u64..=10, 6 => 10u64..=200, 1 => Just(0), 1 => Just(u64::MAX)];
 	let terms = (kind, qty).prop_map(|((kind, price), qty)| (kind, price, qty));
-	let terms = prop_oneof![30 => terms, 1 => Just((StopKind::Limit, u64::MAX, u64::MAX))];
+	let too_large = (StopKind::Limit, StopPrice::At(u64::MAX), u64::MAX);
+	let terms = prop_oneof![30 => terms, 1 => Just(too_large)];
 	(
 		0..TRADERS,
 		market(),
-		prop_oneof![30 => trigger, 1 => odd_trigger],
+		side,
+		trigger,
 		terms,
 		nonce(),
 		ttl(),
 		agent(),
 	)
 		.prop_map(
-			|(account, market, (side, trigger), (kind, price, qty), nonce, ttl, agent)| {
+			|(account, market, side, trigger, (kind, price, qty), nonce, ttl, agent)| {
 				Op::PlaceStop(Stopping {
 					account,
 					market,
@@ -351,11 +395,14 @@ fn amend() -> impl Strategy<Value = Op> {
 	let to = prop_oneof![40 => (price, qty), 2 => Just((u64::MAX, u64::MAX))];
 	let change = prop_oneof![
 		2 => any::<u64>().prop_map(Change::Fewer),
-		2 => (1u64..=20).prop_map(Change::Across),
+		5 => (1u64..=12).prop_map(Change::Across),
 		3 => to.prop_map(|(price, qty)| Change::To { price, qty }),
 	];
 	(
-		prop_oneof![6 => 0usize..8, 1 => any::<usize>()],
+		(
+			prop_oneof![6 => 0usize..8, 1 => any::<usize>()],
+			prop::bool::weighted(0.8),
+		),
 		prop::bool::weighted(0.05),
 		prop_oneof![19 => Just(None), 1 => (0..TRADERS).prop_map(Some)],
 		prop::bool::weighted(0.03),
@@ -366,9 +413,20 @@ fn amend() -> impl Strategy<Value = Op> {
 		agent(),
 	)
 		.prop_map(
-			|(back, a_stop, stranger, wrong_market, wrong_nonce, change, nonce, ttl, agent)| {
+			|(
+				(back, open),
+				a_stop,
+				stranger,
+				wrong_market,
+				wrong_nonce,
+				change,
+				nonce,
+				ttl,
+				agent,
+			)| {
 				Op::Amend(Amending {
 					back,
+					open,
 					a_stop,
 					stranger,
 					wrong_market,
@@ -382,17 +440,38 @@ fn amend() -> impl Strategy<Value = Op> {
 		)
 }
 
+fn trade_at() -> impl Strategy<Value = Op> {
+	(
+		prop_oneof![4 => Just(0usize), 2 => 1usize..4],
+		prop_oneof![4 => Just(0i64), 3 => Just(-1), 1 => -3i64..=3],
+		0..TRADERS,
+		1..TRADERS,
+		select(vec![Side::Buy, Side::Sell]),
+		1u64..=6,
+	)
+		.prop_map(|(pick, past, maker, other, maker_side, qty)| Op::TradeAt {
+			pick,
+			past,
+			maker,
+			taker: (maker + other) % TRADERS,
+			maker_side,
+			qty,
+		})
+}
+
 fn cancel() -> impl Strategy<Value = Op> {
 	(
 		any::<usize>(),
+		prop::bool::weighted(0.5),
 		any::<bool>(),
 		prop_oneof![9 => Just(None), 1 => (0..TRADERS).prop_map(Some)],
 		prop::bool::weighted(0.05),
 		agent(),
 	)
 		.prop_map(
-			|(pick, by_nonce, stranger, wrong_market, agent)| Op::Cancel {
+			|(pick, queued, by_nonce, stranger, wrong_market, agent)| Op::Cancel {
 				pick,
+				queued,
 				by_nonce,
 				stranger,
 				wrong_market,
@@ -423,9 +502,9 @@ fn grant() -> impl Strategy<Value = Op> {
 fn update() -> impl Strategy<Value = Op> {
 	(
 		0..2u32,
-		prop::bool::weighted(0.8),
-		select(vec![0u16, 100, 1_000]),
-		select(vec![1u32, 3, 200]),
+		prop::bool::weighted(0.88),
+		select(vec![0u16, 100, 1_000, 1_000]),
+		select(vec![1u32, 3, 200, 200, 200]),
 		(
 			select(vec![0u16, 10, 10_000]),
 			select(vec![0u16, 20, 10_000]),
@@ -442,6 +521,10 @@ fn update() -> impl Strategy<Value = Op> {
 		)
 }
 
+fn mode() -> impl Strategy<Value = Op> {
+	prop_oneof![8 => Just(EngineMode::Active), 1 => Just(EngineMode::Draining)].prop_map(Op::Mode)
+}
+
 fn chain() -> impl Strategy<Value = Op> {
 	let asset = select(vec![
 		AssetKind::Native,
@@ -449,7 +532,6 @@ fn chain() -> impl Strategy<Value = Op> {
 		AssetKind::Asset(2),
 	]);
 	let amount = prop_oneof![1 => Just(0u128), 9 => 1u128..20_000];
-	let mode = prop_oneof![4 => Just(EngineMode::Active), 1 => Just(EngineMode::Draining)];
 	prop_oneof![
 		6 => (0..TRADERS, asset, amount).prop_map(|(account, asset, amount)| Op::Deposit {
 			account,
@@ -459,7 +541,7 @@ fn chain() -> impl Strategy<Value = Op> {
 		2 => (0..2u32, 0u128..5_000)
 			.prop_map(|(market, credited)| Op::List { market, credited }),
 		3 => update(),
-		3 => mode.prop_map(Op::Mode),
+		3 => mode(),
 		1 => (0..TRADERS).prop_map(Op::Treasury),
 		2 => select(vec![FEES, OTHER_FEES]).prop_map(Op::FeeAccount),
 		1 => Just(Op::Settled),
@@ -482,24 +564,30 @@ fn fault() -> impl Strategy<Value = Op> {
 	.prop_map(Op::Fault)
 }
 
-/// How often some operations come. Everything else weighs 91.
+/// How often some operations come. Everything else weighs 94.
 #[derive(Clone, Copy)]
 struct Weights {
 	amends: u32,
 	stops: u32,
-	/// On top of the market updates among the other chain inputs. One in five disables a market.
+	/// Trades next to the trigger of a stop.
+	trades_at: u32,
+	ladders: u32,
+	/// Market updates and mode changes, on top of those among the other chain inputs. About
+	/// one in nine disables a market or stops trading.
 	updates: u32,
 }
 
 fn op(weights: Weights) -> impl Strategy<Value = Op> {
 	let cancel_all = (
 		0..TRADERS,
+		any::<bool>(),
 		prop_oneof![1 => Just(None), 1 => market().prop_map(Some)],
 		nonce(),
 		agent(),
 	)
-		.prop_map(|(account, market, nonce, agent)| Op::CancelAll {
+		.prop_map(|(account, queued, market, nonce, agent)| Op::CancelAll {
 			account,
+			queued,
 			market,
 			nonce,
 			agent,
@@ -507,13 +595,17 @@ fn op(weights: Weights) -> impl Strategy<Value = Op> {
 	prop_oneof![
 		60 => place(),
 		weights.stops => stop(),
+		weights.trades_at => trade_at(),
+		weights.ladders => (0..TRADERS, market())
+			.prop_map(|(account, market)| Op::Ladder { account, market }),
 		weights.amends => amend(),
-		weights.updates => update(),
+		weights.updates => prop_oneof![2 => update(), 1 => mode()],
 		12 => cancel(),
 		3 => cancel_all,
 		6 => grant(),
 		8 => chain(),
 		2 => fault(),
+		3 => Just(Op::Run),
 	]
 }
 
@@ -523,7 +615,9 @@ fn timed(min_wait: u64, weights: Weights) -> impl Strategy<Value = Timed> {
 		2 => 100u64..2_000,
 		1 => Just(HOUR_MS),
 	];
-	(wait, op(weights)).prop_map(|(wait, op)| Timed { wait, op })
+	// Mostly short turns, so that queues build up and other records land in the middle of them.
+	let turn = prop_oneof![6 => Just(0usize), 3 => 1usize..3, 1 => Just(12)];
+	(wait, op(weights), turn).prop_map(|(wait, op, turn)| Timed { wait, op, turn })
 }
 
 fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<Value = Case> {
@@ -531,9 +625,11 @@ fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<V
 		select(vec![1usize, 2, 3, 1_024]),
 		select(intervals),
 		any::<bool>(),
-		prop::bool::weighted(0.9),
+		prop::bool::weighted(0.95),
 		prop::bool::weighted(0.8),
 		select(vec![2_000u128, 50_000, 1 << 100]),
+		prop::bool::weighted(0.8),
+		select(vec![1usize, 5, 20]),
 		vec(timed(min_wait, weights), 1..150),
 	)
 		.prop_map(
@@ -544,6 +640,8 @@ fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<V
 				fee_account,
 				both_markets,
 				wealth,
+				depth,
+				turn_every,
 				steps,
 			)| Case {
 				fill_cap,
@@ -553,6 +651,8 @@ fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<V
 				fee_account,
 				both_markets,
 				wealth,
+				depth,
+				turn_every,
 				steps,
 			},
 		)
@@ -562,15 +662,20 @@ fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<V
 const MIXED: Weights = Weights {
 	amends: 12,
 	stops: 6,
+	trades_at: 3,
+	ladders: 2,
 	updates: 1,
 };
 const MANY_AMENDS: Weights = Weights {
 	amends: 40,
+	ladders: 8,
 	..MIXED
 };
 const MANY_STOPS: Weights = Weights {
-	stops: 40,
-	updates: 4,
+	stops: 60,
+	trades_at: 25,
+	ladders: 15,
+	updates: 12,
 	..MIXED
 };
 
@@ -596,12 +701,12 @@ pub fn prompt_fee_amend_case() -> impl Strategy<Value = Case> {
 	case(1, vec![1], MANY_AMENDS)
 }
 
-/// `any_case` with two stops for every three orders.
+/// `any_case` with a stop for every order.
 pub fn stop_case() -> impl Strategy<Value = Case> {
 	case(0, ANY_INTERVAL.to_vec(), MANY_STOPS)
 }
 
-/// `prompt_fee_case` with two stops for every three orders.
+/// `prompt_fee_case` with a stop for every order.
 pub fn prompt_fee_stop_case() -> impl Strategy<Value = Case> {
 	case(1, vec![1], MANY_STOPS)
 }

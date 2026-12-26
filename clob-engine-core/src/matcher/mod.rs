@@ -14,10 +14,14 @@ mod pool;
 mod stops;
 #[cfg(test)]
 mod tests;
+mod triggered;
 
 use crate::{
-	engine::OpenCounts, hash::keccak256, input::EngineMode, AccountId, BalanceError, FillCap,
-	GroupId, Market, Message, Order, OrderId, Output, Return, Side, Source, Stop, Timestamp,
+	engine::{OpenCounts, TriggeredQueue},
+	hash::keccak256,
+	input::EngineMode,
+	AccountId, BalanceError, FillCap, GroupId, Market, Message, Order, OrderId, Output, Return,
+	Side, Source, Stop, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Root, Seq};
 pub use fees::FeeInterval;
@@ -73,6 +77,10 @@ pub enum MatcherInput {
 		/// The new fee account.
 		account: AccountId,
 	},
+	/// Runs the stop at the head of the triggered queue as an order. Append these while
+	/// [`Matcher::has_triggered`] holds and the exchange is active; other records may come in
+	/// between. With an empty queue, or while the exchange is not active, it does nothing.
+	RunTriggeredStop,
 	/// Nothing but the seq and the time.
 	Advance,
 }
@@ -147,9 +155,8 @@ pub enum MatcherError {
 		/// The sender's seq of the refused message.
 		got: Seq,
 	},
-	/// The record at this seq carries a message the matcher does not handle yet, or its fills
-	/// reach the trigger of a stop, which the matcher cannot run yet.
-	#[error("record {0} needs something that is not supported yet")]
+	/// The record at this seq carries a message the matcher does not handle yet.
+	#[error("the message of record {0} is not supported yet")]
 	Unsupported(Seq),
 }
 
@@ -177,12 +184,16 @@ pub struct Matcher {
 	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
 	/// The seq of the last message applied from each group.
 	applied: BTreeMap<GroupId, Seq>,
-	/// Pending stop orders.
+	/// Stop orders that have not run yet, pending or queued.
 	stops: BTreeMap<OrderId, Stop>,
-	/// The same stops by `(market, side, trigger, id)`, to find those that a fill reaches.
+	/// The pending stops by `(market, side, trigger, id)`, for the trigger pass. A stop leaves
+	/// it when it moves to `triggered`.
 	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
-	/// Every stop in `stops` by market, so disabling a market finds its stops without walking
-	/// the others. Derived, so it is left out of the encoding.
+	/// Triggered stops waiting to run, first in first out. Each is still in `stops` and still
+	/// holds its lock and its leg.
+	triggered: TriggeredQueue,
+	/// Every stop in `stops` by market, so disabling a market finds its stops, pending and
+	/// queued, without walking the others. Derived, so it is left out of the encoding.
 	#[codec(skip)]
 	stops_by_market: BTreeSet<(MarketId, OrderId)>,
 	/// `by_account` grouped by market. Derived, so it is left out of the encoding; see
@@ -225,32 +236,14 @@ impl Matcher {
 				got: record.timestamp,
 			});
 		}
-		let before = self.before_a_trade(&record.input);
 		let outputs = self.dispatch(record)?;
-		if let Some(before) = before.filter(|_| self.reaches_a_stop(&outputs)) {
-			*self = before;
-			return Err(MatcherError::Unsupported(record.seq));
-		}
+		self.trigger_stops(&outputs);
 		self.release_due_fees(record.timestamp)?;
 		let mut returns = self.pool.sweep()?;
 		returns.extend(self.legs.take_closed()?);
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
 		Ok(Applied { outputs, returns })
-	}
-
-	/// The state to go back to if the record trades through a stop's trigger, which is not
-	/// supported yet. Which stops a record reaches shows only once it has matched, and a refused
-	/// record must change nothing. `None` if the record cannot trade or no stop waits.
-	fn before_a_trade(&self, input: &MatcherInput) -> Option<Matcher> {
-		let trades = matches!(
-			input,
-			MatcherInput::Message {
-				message: Message::Place { .. } | Message::Amend { .. },
-				..
-			}
-		);
-		(trades && !self.stops.is_empty()).then(|| self.clone())
 	}
 
 	fn dispatch(&mut self, record: &MatcherRecord) -> Result<Vec<Output>, MatcherError> {
@@ -266,6 +259,7 @@ impl Matcher {
 			MatcherInput::MarketUpdated { id, config } => return self.market_updated(*id, config),
 			MatcherInput::ModeChanged { mode } => self.mode_changed(*mode),
 			MatcherInput::FeeAccountSet { account } => self.fee_account = Some(*account),
+			MatcherInput::RunTriggeredStop => return self.run_triggered_stop(record.seq),
 			MatcherInput::Advance => {}
 		}
 		Ok(Vec::new())

@@ -6,8 +6,7 @@ use super::{
 	*,
 };
 use crate::{
-	decode_snapshot, encode_snapshot, Balance, CancelOrder, CancelReason, CancelTarget,
-	RejectReason, StopKind,
+	decode_snapshot, encode_snapshot, Balance, CancelOrder, CancelReason, CancelTarget, StopKind,
 };
 use scale_codec::{Decode, Encode};
 
@@ -164,77 +163,6 @@ fn unfreeze_cancels_stops() {
 		&mut h,
 		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2),
 	);
-}
-
-#[test]
-fn disabled_market_cancels_stops() {
-	let mut h = funded();
-	let order = h.next_seq();
-	h.place(limit(acct(1), Side::Buy, 45, 1, 1));
-	let pending = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2),
-	);
-	let queued = placed(
-		&mut h,
-		stop(acct(2), Side::Sell, StopKind::Market, 45, 0, 1, 1),
-	);
-	queue(&mut h, queued);
-	// An update that leaves the market enabled touches nothing.
-	let outputs = h.apply(Input::MarketUpdated {
-		id: 0,
-		config: MarketConfig {
-			taker_fee_bps: 30,
-			..config()
-		},
-	});
-	assert!(outputs.is_empty());
-	assert_eq!(h.engine.open_stops().count(), 2);
-	let disabled = MarketConfig {
-		enabled: false,
-		..config()
-	};
-	let outputs = h.apply(Input::MarketUpdated {
-		id: 0,
-		config: disabled,
-	});
-	let rejected = |stop_id, n| Output::StopRejected {
-		stop_id,
-		account: acct(n),
-		market: 0,
-		reason: RejectReason::MarketDisabled,
-	};
-	assert_eq!(outputs, vec![rejected(pending, 1), rejected(queued, 2)]);
-	assert_eq!(h.engine.open_stops().count(), 0);
-	assert!(h.engine.stops_by_trigger.is_empty() && h.engine.triggered.is_empty());
-	assert_eq!(locked(&h, 2, BASE), 0);
-	// The resting order stays, as before, with its lock.
-	assert!(h.engine.order(order).is_some());
-	assert_eq!(locked(&h, 1, QUOTE), 450);
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
-	// Disabled again: nothing left to cancel.
-	let outputs = h.apply(Input::MarketUpdated {
-		id: 0,
-		config: disabled,
-	});
-	assert!(outputs.is_empty());
-	// No new stop on a disabled market.
-	let outputs = h.apply(Input::PlaceStop(stop(
-		acct(1),
-		Side::Buy,
-		StopKind::Limit,
-		55,
-		56,
-		1,
-		3,
-	)));
-	assert!(matches!(
-		outputs.as_slice(),
-		[Output::OrderRejected {
-			reason: RejectReason::MarketDisabled,
-			..
-		}]
-	));
 }
 
 #[test]

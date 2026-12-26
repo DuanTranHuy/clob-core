@@ -5,6 +5,7 @@ mod cancel;
 mod cancel_all_timing;
 mod cap_timing;
 mod caps;
+mod cascade;
 mod fees;
 mod fok;
 mod huge_tick;
@@ -16,6 +17,7 @@ mod stops;
 mod stops_cancel;
 mod stops_lifecycle;
 mod stp;
+mod triggers;
 
 use super::{pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
 use crate::{

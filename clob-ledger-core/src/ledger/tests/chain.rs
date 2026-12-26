@@ -370,7 +370,6 @@ fn withdraw_rejected_and_batch_settled_only_move_the_cursor() {
 fn an_unhandled_input_is_unsupported() {
 	let who = acct(1);
 	let inputs = [
-		Input::RunTriggeredStop,
 		Input::WithdrawRequested {
 			id: 0,
 			who,

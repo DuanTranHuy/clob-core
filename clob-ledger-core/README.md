@@ -6,10 +6,11 @@ events of the chain that holds the money. Matching is the job of
 
 **Not released yet.** The name and the API may still change. For now it applies chain inputs
 without withdrawals, agent approvals and revocations, orders, stops, amends, cancels, and what a
-matcher returns; every other input is an error. A trade that reaches the trigger of a waiting stop
-is an error too.
+matcher returns; every other input is an error.
 
 `Ledger` alone matches nothing. `Fused` joins it with the matcher in one process, on one journal.
+A trade that reaches the trigger of a waiting stop queues that stop. While `Fused::has_triggered`
+is true and the exchange is active, add `Input::RunTriggeredStop` records; each runs one stop.
 
 ## Usage
 

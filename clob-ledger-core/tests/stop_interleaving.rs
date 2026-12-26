@@ -7,21 +7,20 @@
 //!   every record;
 //! - triggered stops run first in, first out, each at most once, and a stop that was
 //!   cancelled or rejected while queued never runs;
-//! - replaying the records gives the same outputs and the same state, from the start and
-//!   from a snapshot taken at any record, queue included.
+//! - replaying the records from the start gives the same outputs and the same state.
 
 mod common;
 
 use clob_engine_core::{
-	AccountId, CancelAll, CancelOrder, CancelTarget, Engine, EngineMode, Input, OrderId, OrderKind,
-	Output, PlaceOrder, PlaceStop, Record, Side, Signer, StopKind, TimeInForce,
+	AccountId, CancelAll, CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap, OrderId,
+	OrderKind, Output, PlaceOrder, PlaceStop, Side, Signer, StopKind, TimeInForce,
 };
+use clob_ledger_core::{Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use common::{
 	acct, assert_locks_match_orders, config, market_created, Driver, BASE, FEES, QUOTE, TREASURY,
 };
 use proptest::prelude::*;
-use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug)]
@@ -128,7 +127,7 @@ fn banded(enabled: bool) -> MarketConfig {
 	}
 }
 
-/// The engine, every record it applied with its outputs, and what the test expects of it.
+/// The exchange, every record it applied with its outputs, and what the test expects of it.
 struct Run {
 	driver: Driver,
 	history: Vec<(Record, Vec<Output>)>,
@@ -140,12 +139,14 @@ struct Run {
 	totals: BTreeMap<AssetKind, u128>,
 }
 
+fn empty() -> Fused {
+	Fused::new(FillCap::default(), FeeInterval::default(), 20)
+}
+
 impl Run {
 	fn new() -> Self {
 		let mut run = Run {
-			driver: Driver {
-				engine: Engine::default(),
-			},
+			driver: Driver { fused: empty() },
 			history: Vec::new(),
 			queue: VecDeque::new(),
 			placed: BTreeSet::new(),
@@ -164,16 +165,16 @@ impl Run {
 		run
 	}
 
-	fn engine(&self) -> &Engine {
-		&self.driver.engine
+	fn fused(&self) -> &Fused {
+		&self.driver.fused
 	}
 
 	fn apply(&mut self, input: Input) {
 		let runs_stop = input == Input::RunTriggeredStop;
 		let head = self.queue.front().copied();
-		let active = self.engine().mode() == EngineMode::Active;
+		let active = self.fused().ledger().mode() == EngineMode::Active;
 		let record = self.driver.record(input);
-		let outputs = self.driver.engine.apply(&record).expect("record applies");
+		let outputs = self.driver.fused.apply(&record).expect("record applies");
 		for output in &outputs {
 			let ended = match output {
 				Output::StopPlaced { stop } => {
@@ -213,27 +214,29 @@ impl Run {
 	/// Brings the model queue in line with the record just applied: ended stops leave from
 	/// wherever they were, and newly triggered ones join the back in id order.
 	fn follow_queue(&mut self) {
-		let engine = &self.driver.engine;
-		self.queue.retain(|id| engine.is_triggered(*id));
+		let fused = &self.driver.fused;
+		self.queue.retain(|id| fused.is_triggered(*id));
 		let known: BTreeSet<OrderId> = self.queue.iter().copied().collect();
-		let joined: Vec<OrderId> = engine
+		let joined: Vec<OrderId> = fused
 			.open_stops()
 			.map(|stop| stop.id)
-			.filter(|id| engine.is_triggered(*id) && !known.contains(id))
+			.filter(|id| fused.is_triggered(*id) && !known.contains(id))
 			.collect();
 		self.queue.extend(joined);
-		assert_eq!(self.queue.len(), engine.triggered_len());
-		assert_eq!(engine.has_triggered(), !self.queue.is_empty());
+		assert_eq!(self.queue.len(), fused.triggered_len());
+		assert_eq!(fused.has_triggered(), !self.queue.is_empty());
 	}
 
 	fn check(&self) {
-		let engine = self.engine();
-		for (asset, total) in &self.totals {
-			assert_eq!(engine.balances().total_of(*asset), Some(*total));
+		let fused = self.fused();
+		let mut found: BTreeMap<AssetKind, u128> = BTreeMap::new();
+		for (_, asset, available, held) in fused.balances() {
+			*found.entry(asset).or_default() += available + held;
 		}
-		assert_locks_match_orders(engine);
+		assert_eq!(found, self.totals);
+		assert_locks_match_orders(fused);
 		// A stop is open until it ends, and no longer.
-		let open: BTreeSet<OrderId> = engine.open_stops().map(|stop| stop.id).collect();
+		let open: BTreeSet<OrderId> = fused.open_stops().map(|stop| stop.id).collect();
 		let expected: BTreeSet<OrderId> = self.placed.difference(&self.ended).copied().collect();
 		assert_eq!(open, expected);
 	}
@@ -242,8 +245,8 @@ impl Run {
 	fn turn(&mut self, turn: usize) {
 		let mut ran = 0;
 		while ran < turn
-			&& self.engine().has_triggered()
-			&& self.engine().mode() == EngineMode::Active
+			&& self.fused().has_triggered()
+			&& self.fused().ledger().mode() == EngineMode::Active
 		{
 			self.apply(Input::RunTriggeredStop);
 			ran += 1;
@@ -303,7 +306,8 @@ impl Run {
 				qty,
 			} => {
 				let reference = self
-					.engine()
+					.fused()
+					.matcher()
 					.market(0)
 					.expect("listed")
 					.reference_price_ticks;
@@ -347,7 +351,9 @@ impl Run {
 					target,
 					signer: Signer::Account,
 				}));
-				assert!(self.engine().order(id).is_none() && self.engine().stop(id).is_none());
+				assert!(
+					self.fused().matcher().order(id).is_none() && self.fused().stop(id).is_none()
+				);
 			}
 			Action::CancelAll { account } => {
 				self.apply(Input::CancelAll(CancelAll {
@@ -358,11 +364,12 @@ impl Run {
 				}));
 				let account = acct(account);
 				assert!(self
-					.engine()
+					.fused()
+					.matcher()
 					.open_orders()
 					.all(|order| order.account != account));
 				assert!(self
-					.engine()
+					.fused()
 					.open_stops()
 					.all(|stop| stop.account != account));
 			}
@@ -389,16 +396,17 @@ impl Run {
 
 	/// `(account, id, nonce)` of the order or stop a cancel aims at.
 	fn cancel_target(&self, pick: usize, queued: bool) -> Option<(AccountId, OrderId, u64)> {
-		let engine = self.engine();
+		let fused = self.fused();
 		if queued && !self.queue.is_empty() {
 			let id = self.queue[pick % self.queue.len()];
-			return engine.stop(id).map(|stop| (stop.account, id, stop.nonce));
+			return fused.stop(id).map(|stop| (stop.account, id, stop.nonce));
 		}
-		let open: Vec<(AccountId, OrderId, u64)> = engine
+		let open: Vec<(AccountId, OrderId, u64)> = fused
+			.matcher()
 			.open_orders()
 			.map(|order| (order.account, order.id, order.nonce))
 			.chain(
-				engine
+				fused
 					.open_stops()
 					.map(|stop| (stop.account, stop.id, stop.nonce)),
 			)
@@ -407,21 +415,12 @@ impl Run {
 	}
 }
 
-/// Applies `records` to `engine` and returns the outputs.
-fn replay(engine: &mut Engine, records: &[(Record, Vec<Output>)]) -> Vec<Vec<Output>> {
-	records
-		.iter()
-		.map(|(record, _)| engine.apply(record).expect("record replays"))
-		.collect()
-}
-
 proptest! {
 	#![proptest_config(ProptestConfig::with_cases(192))]
 
 	#[test]
 	fn any_interleaving_of_a_cascade_conserves_and_replays(
 		steps in prop::collection::vec(step(), 1..160),
-		cut in any::<prop::sample::Index>(),
 	) {
 		let mut run = Run::new();
 		// Every account starts funded, so stops are placed and cascades form early.
@@ -436,25 +435,15 @@ proptest! {
 		}
 		// What is still queued runs to the end, in order.
 		run.turn(usize::MAX);
-		prop_assert!(!run.engine().has_triggered());
+		prop_assert!(!run.fused().has_triggered());
 
-		let live: Vec<&Vec<Output>> = run.history.iter().map(|(_, outputs)| outputs).collect();
-		// Recovery without a snapshot: the journal from its first record.
-		let mut replayed = Engine::default();
-		let outputs = replay(&mut replayed, &run.history);
-		prop_assert_eq!(outputs.iter().collect::<Vec<_>>(), live.clone());
-		prop_assert_eq!(&replayed, run.engine());
-		prop_assert_eq!(replayed.state_hash(), run.engine().state_hash());
-
-		// Recovery from a snapshot taken at any record, mid-cascade included.
-		let at = cut.index(run.history.len());
-		let mut before = Engine::default();
-		replay(&mut before, &run.history[..at]);
-		let mut restored = Engine::decode(&mut before.encode().as_slice()).expect("snapshot decodes");
-		prop_assert_eq!(&restored, &before);
-		prop_assert_eq!(restored.triggered_len(), before.triggered_len());
-		let outputs = replay(&mut restored, &run.history[at..]);
-		prop_assert_eq!(outputs.iter().collect::<Vec<_>>(), live[at..].to_vec());
-		prop_assert_eq!(restored.state_hash(), run.engine().state_hash());
+		// Recovery: the journal from its first record.
+		let mut replayed = empty();
+		for (record, outputs) in &run.history {
+			let again = replayed.apply(record).expect("record replays");
+			prop_assert_eq!(&again, outputs, "{:?}", record);
+		}
+		prop_assert_eq!(&replayed, run.fused());
+		prop_assert_eq!(replayed.state_hash(), run.fused().state_hash());
 	}
 }

@@ -23,9 +23,8 @@ pub const MATCHER_GROUP: GroupId = 1;
 ///
 /// After `ReturnsInJournal`, or a `Ledger` error for the record itself, the state is as it was.
 /// Any other error comes after the ledger applied the record. It means a corrupt journal, a bug,
-/// an asset whose supply does not fit `u128` (see [`Matcher`]), or a fill that reaches the
-/// trigger of a stop, which is not supported yet; the two halves may then disagree, so do not
-/// use the value again.
+/// or an asset whose supply does not fit `u128` (see [`Matcher`]); the two halves may then
+/// disagree, so do not use the value again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FusedError {
 	/// The ledger refused the record, or what the matcher returned for it.
@@ -145,12 +144,29 @@ impl Fused {
 		keccak256(&[self.ledger.state_hash(), self.matcher.state_hash()].concat())
 	}
 
-	/// Stop `id`, if it is still pending.
+	/// Whether a triggered stop waits to run. The sequencer appends
+	/// [`Input::RunTriggeredStop`] records, a bounded number between two other records, while
+	/// this holds and the exchange is active.
+	pub fn has_triggered(&self) -> bool {
+		self.matcher.has_triggered()
+	}
+
+	/// How many triggered stops wait to run.
+	pub fn triggered_len(&self) -> usize {
+		self.matcher.triggered_len()
+	}
+
+	/// Whether stop `id` is triggered and waits to run.
+	pub fn is_triggered(&self, id: OrderId) -> bool {
+		self.matcher.is_triggered(id)
+	}
+
+	/// Stop `id`, if it has not run yet.
 	pub fn stop(&self, id: OrderId) -> Option<&Stop> {
 		self.matcher.stop(id)
 	}
 
-	/// Every pending stop, by id.
+	/// Every stop that has not run yet, pending or queued, by id.
 	pub fn open_stops(&self) -> impl Iterator<Item = &Stop> {
 		self.matcher.open_stops()
 	}
@@ -193,7 +209,7 @@ fn only_message(seq: Seq, messages: &[Outbound]) -> Result<Option<Message>, Fuse
 }
 
 /// What the matcher sees of a record that sends it no message: the chain inputs it needs too,
-/// or just that time moved on.
+/// the turn of a triggered stop, or just that time moved on.
 fn forwarded(input: &Input) -> MatcherInput {
 	match *input {
 		Input::MarketCreated {
@@ -209,6 +225,7 @@ fn forwarded(input: &Input) -> MatcherInput {
 		Input::MarketUpdated { id, config } => MatcherInput::MarketUpdated { id, config },
 		Input::ModeChanged { mode } => MatcherInput::ModeChanged { mode },
 		Input::FeeAccountSet { account } => MatcherInput::FeeAccountSet { account },
+		Input::RunTriggeredStop => MatcherInput::RunTriggeredStop,
 		// Not supported yet: the ledger refuses the record before this point.
 		Input::Unfrozen { .. } => MatcherInput::Advance,
 		// Only the ledger needs these. A user input gets here when the ledger answered it
@@ -229,7 +246,6 @@ fn forwarded(input: &Input) -> MatcherInput {
 		| Input::RevokeAgent(_)
 		| Input::Amend(_)
 		| Input::PlaceStop(_)
-		| Input::RunTriggeredStop
 		| Input::Returns(_) => MatcherInput::Advance,
 	}
 }

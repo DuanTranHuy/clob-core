@@ -280,13 +280,13 @@ impl Ledger {
 			Input::Returns(returns) if returns.released.is_empty() => {
 				step = self.receive(returns)?;
 			}
-			// These only move the chain cursor; the last two are journalled for the
-			// projection.
-			Input::ChainBlock { .. }
+			// Only a matcher knows which stops triggered. The chain inputs only move the cursor;
+			// the last two are journalled for the projection.
+			Input::RunTriggeredStop
+			| Input::ChainBlock { .. }
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::RunTriggeredStop
-			| Input::WithdrawRequested { .. }
+			Input::WithdrawRequested { .. }
 			| Input::Withdrawn { .. }
 			| Input::WithdrawFailed { .. }
 			| Input::EmergencyWithdrawn { .. }

@@ -1,8 +1,9 @@
 //! Stop orders: placement checks, what they lock, and the cap. Cancelling is in
-//! `stops_cancel`; a disabled market is in `stops_lifecycle`. What the ledger checks is in
+//! `stops_cancel`, a disabled market in `stops_lifecycle`, and running a stop in `triggers`
+//! and `cascade`. What the ledger checks is in
 //! `clob-ledger-core/src/fused/tests/stops.rs`.
 
-use super::*;
+use super::{triggers::queue, *};
 use crate::{base_units, input::EngineMode, quote_units, OrderId, RejectReason, Stop, StopKind};
 
 /// A stop on market 0.
@@ -398,99 +399,17 @@ fn pending_stops_do_not_trade() {
 	assert!(h.matcher.stop(id).is_some());
 }
 
-/// Accounts 2 and 3 can trade next at 49, 50, 51, or 52, and account 1 has a stop on each side
-/// of 50.
-fn between_stops() -> Harness {
+#[test]
+fn a_queued_stop_keeps_its_cap_slot() {
 	let mut h = funded();
-	placed(
+	let id = placed(
 		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 52, 53, 1, 1),
+		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
 	);
-	placed(
-		&mut h,
-		stop(acct(1), Side::Sell, StopKind::Market, 49, 0, 1, 2),
-	);
-	h
-}
-
-/// Running a triggered stop is not supported, so the record that reaches one is refused.
-/// `try_apply` checks that this changes nothing, fills included.
-#[test]
-fn a_fill_that_reaches_a_trigger_is_unsupported() {
-	for (price, reaches) in [(49, true), (50, false), (51, false), (52, true)] {
-		for maker_side in [Side::Sell, Side::Buy] {
-			let mut h = between_stops();
-			h.place(limit(acct(2), maker_side, price, 1, 1));
-			let taker = limit(acct(3), maker_side.opposite(), price, 1, 1);
-			if reaches {
-				let seq = h.next_seq();
-				let place = Message::Place {
-					order: taker,
-					funds: h.funds_of(&taker),
-				};
-				let applied = h.try_apply(message(seq, place));
-				assert_eq!(applied, Err(MatcherError::Unsupported(seq)), "{price}");
-			} else {
-				let outputs = h.place(taker);
-				assert!(matches!(outputs[1], Output::Fill(_)), "{outputs:?}");
-				assert_eq!(h.matcher.open_stops().count(), 2);
-			}
-		}
-	}
-}
-
-/// Every fill counts, not only the last one, and an amend that trades counts too.
-#[test]
-fn a_fill_in_the_middle_or_of_an_amend_reaches_a_trigger() {
-	let mut h = between_stops();
-	h.place(limit(acct(2), Side::Sell, 49, 1, 1));
-	h.place(limit(acct(2), Side::Sell, 50, 1, 2));
-	let seq = h.next_seq();
-	let taker = limit(acct(3), Side::Buy, 50, 2, 1);
-	let place = Message::Place {
-		order: taker,
-		funds: h.funds_of(&taker),
-	};
-	assert_eq!(
-		h.try_apply(message(seq, place)),
-		Err(MatcherError::Unsupported(seq))
-	);
-
-	h.place(limit(acct(3), Side::Buy, 48, 1, 2));
-	let seq = h.next_seq();
-	let amend = Message::Amend {
-		amend: Amend {
-			account: acct(3),
-			market: 0,
-			order_nonce: 2,
-			price_ticks: 49,
-			qty_lots: 1,
-			nonce: 3,
-			expiry: u64::MAX,
-			signer: Signer::Account,
-		},
-		base: 0,
-		quote: 10,
-	};
-	assert_eq!(
-		h.try_apply(message(seq, amend)),
-		Err(MatcherError::Unsupported(seq))
-	);
-}
-
-/// A trade in one market does not reach the stops of another.
-#[test]
-fn a_fill_reaches_only_stops_of_its_market() {
-	let mut h = between_stops();
-	h.apply(market_created(1, config()));
-	let elsewhere = |account, side| PlaceOrder {
-		market: 1,
-		..limit(account, side, 52, 1, 1)
-	};
-	h.place(elsewhere(acct(2), Side::Sell));
-	let outputs = h.place(elsewhere(acct(3), Side::Buy));
-	assert!(matches!(outputs[1], Output::Fill(_)), "{outputs:?}");
-	assert_eq!(h.matcher.open_stops().count(), 2);
+	queue(&mut h, id);
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), 1);
+	h.cancel(cancel_order(acct(1), 0, CancelTarget::Id(id)));
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), 0);
 }
 
 #[test]

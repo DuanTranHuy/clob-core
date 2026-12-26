@@ -2,7 +2,10 @@
 
 use super::{
 	acct,
-	ops::{market_config, Case, Change, Fault, NoncePick, Op, DAY_MS, FULL, HOUR_MS, TRADERS},
+	ops::{
+		market_config, Case, Change, Fault, NoncePick, Op, Place, StopPrice, Trigger, DAY_MS, FULL,
+		HOUR_MS, TRADERS,
+	},
 	oracle::Oracle,
 	FEES,
 };
@@ -59,7 +62,7 @@ struct World {
 	sent: Vec<Sent>,
 	markers: bool,
 	block: u32,
-	/// 0.2.1 on the journal so far, to see which stops wait and what trades.
+	/// 0.2.1 on the journal so far, to see the last prices, what is open, and which stops wait.
 	model: Oracle,
 }
 
@@ -78,17 +81,26 @@ impl World {
 		nonce
 	}
 
-	/// Whether `record` would trade through the trigger of a waiting stop. It joins the model
-	/// unless it does.
-	fn triggers_a_stop(&mut self, record: &Record) -> bool {
-		let mut next = self.model.clone();
-		// A refused record changes nothing, here as in the journal.
-		let _ = next.apply(record);
-		if next.has_triggered() {
-			return true;
-		}
-		self.model = next;
-		false
+	/// The highest price a buy in `market` may have now, or the lowest of a sell; some ticks
+	/// past the last price without a band.
+	fn last_in_band(&self, market: MarketId, side: Side) -> u64 {
+		let reference = self.model.reference_price(market).unwrap_or(50);
+		let config = self.model.market_config(market);
+		let (highest, lowest) = config.map_or((None, None), |c| c.band_bounds(reference));
+		let bound = match side {
+			Side::Buy => highest,
+			Side::Sell => lowest,
+		};
+		bound.unwrap_or(past(side, reference, 5))
+	}
+
+	/// The trigger price of a stop on `side` in `market`.
+	fn trigger(&self, market: MarketId, side: Side, trigger: Trigger) -> u64 {
+		let away = match trigger {
+			Trigger::Away(ticks) => ticks,
+			Trigger::At(ticks) => return ticks,
+		};
+		past(side, self.model.reference_price(market).unwrap_or(50), away)
 	}
 
 	fn marker(&mut self, inputs: u32) -> Draft {
@@ -134,13 +146,17 @@ impl World {
 			}
 			Op::PlaceStop(stop) => {
 				let account = acct(stop.account);
+				let trigger_ticks = self.trigger(stop.market, stop.side, stop.trigger);
 				Input::PlaceStop(PlaceStop {
 					account,
 					market: stop.market,
 					side: stop.side,
 					kind: stop.kind,
-					trigger_ticks: stop.trigger,
-					price_ticks: stop.price,
+					trigger_ticks,
+					price_ticks: match stop.price {
+						StopPrice::Past(ticks) => past(stop.side, trigger_ticks, ticks),
+						StopPrice::At(ticks) => ticks,
+					},
 					qty_lots: stop.qty,
 					nonce: self.nonce(account, stop.nonce),
 					expiry: stop.ttl.map_or(u64::MAX, |ttl| self.now + ttl),
@@ -153,7 +169,11 @@ impl World {
 				} else {
 					Kind::Rests
 				};
-				let candidates = || self.sent.iter().rev().filter(|sent| sent.kind == kind);
+				let candidates = || {
+					self.sent.iter().rev().filter(|sent| {
+						sent.kind == kind && (!amend.open || self.model.is_open(sent.id))
+					})
+				};
 				// Before the first of them there is nothing to name.
 				let Some(order) = amend
 					.back
@@ -168,10 +188,7 @@ impl World {
 				let order_nonce = order.nonce ^ (u64::from(amend.wrong_nonce) << 40);
 				let (price_ticks, qty_lots) = match amend.change {
 					Change::Fewer(lots) => (order.price, (lots % order.qty.max(1)).max(1)),
-					Change::Across(qty) => match order.side {
-						Side::Buy => (55, qty),
-						Side::Sell => (45, qty),
-					},
+					Change::Across(qty) => (self.last_in_band(order.market, order.side), qty),
 					Change::To { price, qty } => (price, qty),
 				};
 				Input::Amend(Amend {
@@ -185,17 +202,74 @@ impl World {
 					signer: signer(amend.agent),
 				})
 			}
+			Op::TradeAt {
+				pick,
+				past: ticks,
+				maker,
+				taker,
+				maker_side,
+				qty,
+			} => {
+				let stops = self.model.pending_stops();
+				let Some((market, stop_side, trigger)) =
+					pick.checked_rem(stops.len()).map(|at| stops[at])
+				else {
+					return vec![];
+				};
+				let order = |account, side, tif| {
+					Op::Place(Place {
+						account,
+						market,
+						side,
+						kind: OrderKind::Limit,
+						tif,
+						price: past(stop_side, trigger, ticks),
+						qty,
+						nonce: NoncePick::Fresh,
+						ttl: None,
+						agent: None,
+					})
+				};
+				let mut drafts = self.drafts(order(maker, maker_side, TimeInForce::Gtc));
+				let meets = order(taker, maker_side.opposite(), TimeInForce::Ioc);
+				drafts.extend(self.drafts(meets));
+				return drafts;
+			}
+			Op::Ladder { account, market } => {
+				let reference = self.model.reference_price(market).unwrap_or(50);
+				let mut drafts = Vec::new();
+				for (ticks, side) in (1..=3).flat_map(|t| [(t, Side::Buy), (t, Side::Sell)]) {
+					drafts.extend(self.drafts(Op::Place(Place {
+						account,
+						market,
+						side,
+						kind: OrderKind::Limit,
+						tif: TimeInForce::Gtc,
+						price: past(side.opposite(), reference, ticks),
+						qty: 2,
+						nonce: NoncePick::Fresh,
+						ttl: None,
+						agent: None,
+					})));
+				}
+				return drafts;
+			}
+			Op::Run => Input::RunTriggeredStop,
 			Op::Cancel {
 				pick,
+				queued,
 				by_nonce,
 				stranger,
 				wrong_market,
 				agent,
 			} => {
+				let queued = queued && self.model.has_triggered();
+				let named = |sent: &&Sent| !queued || self.model.is_triggered(sent.id);
+				let candidates = || self.sent.iter().filter(named);
 				// Before the first order there is nothing to name.
 				let Some(order) = pick
-					.checked_rem(self.sent.len())
-					.and_then(|at| self.sent.get(at))
+					.checked_rem(candidates().count())
+					.and_then(|at| candidates().nth(at))
 				else {
 					return vec![];
 				};
@@ -212,15 +286,21 @@ impl World {
 			}
 			Op::CancelAll {
 				account,
+				queued,
 				market,
 				nonce,
 				agent,
-			} => Input::CancelAll(CancelAll {
-				account: acct(account),
-				market,
-				nonce: self.nonce(acct(account), nonce),
-				signer: signer(agent),
-			}),
+			} => {
+				let waits = |sent: &&Sent| queued && self.model.is_triggered(sent.id);
+				let owner = self.sent.iter().find(waits).map(|sent| sent.account);
+				let account = owner.unwrap_or(acct(account));
+				Input::CancelAll(CancelAll {
+					account,
+					market,
+					nonce: self.nonce(account, nonce),
+					signer: signer(agent),
+				})
+			}
 			Op::Approve {
 				account,
 				agent,
@@ -331,6 +411,14 @@ impl World {
 	}
 }
 
+/// `ticks` past `price` in the direction in which a stop on `side` triggers.
+fn past(side: Side, price: u64, ticks: i64) -> u64 {
+	match side {
+		Side::Buy => price.saturating_add_signed(ticks),
+		Side::Sell => price.saturating_add_signed(-ticks),
+	}
+}
+
 fn agent_id(n: u8) -> AgentId {
 	[n; 32]
 }
@@ -393,6 +481,12 @@ impl Case {
 		inputs
 	}
 
+	/// What rests before the first step, unless a trader cannot pay for it.
+	fn resting(&self) -> impl Iterator<Item = Op> {
+		let traders = if self.depth { 0..2 } else { 0..0 };
+		traders.flat_map(|account| [0, 1].map(|market| Op::Ladder { account, market }))
+	}
+
 	/// Hands every record to `apply`, which says whether it was applied: a refused one leaves
 	/// its seq to the next.
 	pub fn play<E>(&self, mut apply: impl FnMut(&Record) -> Result<bool, E>) -> Result<(), E> {
@@ -416,11 +510,27 @@ impl Case {
 				self.send(&mut world, draft, &mut apply)?;
 			}
 		}
-		for step in &self.steps {
+		for op in self.resting() {
+			for draft in world.drafts(op) {
+				self.send(&mut world, draft, &mut apply)?;
+			}
+		}
+		for (at, step) in self.steps.iter().enumerate() {
 			// `send` already waited `min_wait`.
 			world.now += step.wait - self.min_wait;
 			for draft in world.drafts(step.op) {
 				self.send(&mut world, draft, &mut apply)?;
+			}
+			let turn = if at % self.turn_every == 0 {
+				step.turn
+			} else {
+				0
+			};
+			for _ in 0..turn {
+				if !world.model.has_triggered() {
+					break;
+				}
+				self.send(&mut world, Input::RunTriggeredStop.into(), &mut apply)?;
 			}
 		}
 		Ok(())
@@ -437,10 +547,8 @@ impl Case {
 			timestamp: world.now.saturating_sub(draft.ms_back),
 			input: draft.input,
 		};
-		// Running a triggered stop is not supported yet, so such a record never comes.
-		if world.triggers_a_stop(&record) {
-			return Ok(());
-		}
+		// A refused record changes nothing, here as in the journal.
+		let _ = world.model.apply(&record);
 		if apply(&record)? {
 			world.last_seq = record.seq;
 			if let Input::PlaceStop(stop) = &record.input {

@@ -204,3 +204,20 @@ fn a_leg_count_that_overflows_is_fatal() {
 		Err(LedgerError::Overflow)
 	);
 }
+
+/// It names no account, and only the matcher knows which stops triggered.
+#[test]
+fn running_a_triggered_stop_only_moves_seq_and_time() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 1_000);
+	let before = h.ledger.clone();
+	assert_eq!(h.apply(Input::RunTriggeredStop), Step::default());
+	assert_eq!(h.ledger.last_seq(), before.last_seq() + 1);
+	assert!(h.ledger.last_timestamp() > before.last_timestamp());
+	let expected = Ledger {
+		last_seq: h.ledger.last_seq,
+		last_timestamp: h.ledger.last_timestamp,
+		..before
+	};
+	assert_eq!(h.ledger, expected);
+}

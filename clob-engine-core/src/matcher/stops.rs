@@ -1,5 +1,6 @@
 //! Stop orders: `Message::PlaceStop`, the stop indexes, and dropping stops. A stop waits off
-//! the book, holding its lock, until the market trades through its trigger.
+//! the book, holding its lock, until the market trades through its trigger; `triggered` has
+//! what happens then.
 
 use super::{Matcher, MatcherError};
 use crate::{
@@ -7,7 +8,6 @@ use crate::{
 	CancelReason, OrderId, Output, PlaceStop, RejectReason, Side, Stop,
 };
 use clob_primitives::{AssetKind, MarketId};
-use std::collections::BTreeMap;
 
 impl Matcher {
 	/// Places `stop` as stop `id`, paid by the funds that came with it, which the pool already
@@ -76,18 +76,28 @@ impl Matcher {
 		Ok((asset, locked))
 	}
 
-	/// Takes a stop out of every index and unlocks what it locked.
-	fn remove_stop(&mut self, id: OrderId) -> Result<Stop, MatcherError> {
+	/// Takes a pending or queued stop out of every index and the triggered queue. Unlocks
+	/// nothing. The queue finds the stop by id, so this costs the same wherever the stop waits
+	/// and however long the queue is.
+	pub(super) fn take_stop(&mut self, id: OrderId) -> Result<Stop, MatcherError> {
 		let stop = self
 			.stops
 			.remove(&id)
 			.ok_or(MatcherError::BookCorrupt(id))?;
 		self.stops_by_market.remove(&(stop.market, id));
-		self.stops_by_trigger
-			.remove(&(stop.market, stop.side, stop.trigger_ticks, id))
-			.ok_or(MatcherError::BookCorrupt(id))?;
+		// A stop is in the trigger index while pending and in the queue once triggered.
+		let key = (stop.market, stop.side, stop.trigger_ticks, id);
+		if self.stops_by_trigger.remove(&key).is_none() && !self.triggered.remove(id) {
+			return Err(MatcherError::BookCorrupt(id));
+		}
 		self.unindex_open(stop.account, stop.market, id)?;
 		self.by_nonce.remove(&(stop.account, stop.nonce));
+		Ok(stop)
+	}
+
+	/// `take_stop`, and unlocks what the stop locked.
+	pub(super) fn remove_stop(&mut self, id: OrderId) -> Result<Stop, MatcherError> {
+		let stop = self.take_stop(id)?;
 		let config = self
 			.markets
 			.get(&stop.market)
@@ -98,7 +108,7 @@ impl Matcher {
 		Ok(stop)
 	}
 
-	/// Cancels a stop and unlocks what it locked.
+	/// Cancels a pending or queued stop and unlocks what it locked.
 	pub(super) fn cancel_stop(
 		&mut self,
 		id: OrderId,
@@ -113,8 +123,8 @@ impl Matcher {
 		})
 	}
 
-	/// Drops every stop of `market`, in id order, unlocking what each locked. A disabled market
-	/// accepts no new order, so a stop there could only fail when it runs.
+	/// Drops every pending and queued stop of `market`, in id order, unlocking what each locked.
+	/// A disabled market accepts no new order, so a stop there could only fail when it runs.
 	pub(super) fn reject_stops_of(
 		&mut self,
 		market: MarketId,
@@ -138,37 +148,12 @@ impl Matcher {
 		Ok(out)
 	}
 
-	/// Whether the fills in `outputs` reached the trigger of a pending stop: per market, a buy
-	/// stop with `trigger <= highest` or a sell stop with `trigger >= lowest`. Looking at every
-	/// fill, not at the price the record ends on, catches a stop that only an intermediate fill
-	/// reached.
-	pub(super) fn reaches_a_stop(&self, outputs: &[Output]) -> bool {
-		let mut ranges: BTreeMap<MarketId, (u64, u64)> = BTreeMap::new();
-		for output in outputs {
-			if let Output::Fill(fill) = output {
-				let price = fill.price_ticks;
-				let (low, high) = ranges.entry(fill.market).or_insert((price, price));
-				*low = (*low).min(price);
-				*high = (*high).max(price);
-			}
-		}
-		ranges.into_iter().any(|(market, (low, high))| {
-			let buys = (market, Side::Buy, u64::MIN, OrderId::MIN)
-				..=(market, Side::Buy, high, OrderId::MAX);
-			let sells = (market, Side::Sell, low, OrderId::MIN)
-				..=(market, Side::Sell, u64::MAX, OrderId::MAX);
-			[buys, sells]
-				.into_iter()
-				.any(|range| self.stops_by_trigger.range(range).next().is_some())
-		})
-	}
-
-	/// Stop `id`, if it is still pending.
+	/// Stop `id`, if it has not run yet.
 	pub fn stop(&self, id: OrderId) -> Option<&Stop> {
 		self.stops.get(&id)
 	}
 
-	/// Every pending stop, by id.
+	/// Every stop that has not run yet, pending or queued, by id.
 	pub fn open_stops(&self) -> impl Iterator<Item = &Stop> {
 		self.stops.values()
 	}
@@ -176,11 +161,16 @@ impl Matcher {
 	/// Panics unless every stop index lists exactly the stops.
 	#[cfg(test)]
 	pub(super) fn assert_stop_indexes(&self) {
+		use std::collections::BTreeSet;
 		let by_market = self.stops.values().map(|stop| (stop.market, stop.id));
 		assert_eq!(self.stops_by_market, by_market.collect(), "by market");
+		let queued: BTreeSet<OrderId> = self.triggered.iter().copied().collect();
+		assert!(queued.iter().all(|id| self.stops.contains_key(id)));
+		// A stop is in the trigger index or in the queue, never in both.
 		let by_trigger = self
 			.stops
 			.values()
+			.filter(|stop| !queued.contains(&stop.id))
 			.map(|stop| ((stop.market, stop.side, stop.trigger_ticks, stop.id), ()));
 		assert_eq!(self.stops_by_trigger, by_trigger.collect(), "by trigger");
 		for stop in self.stops.values() {

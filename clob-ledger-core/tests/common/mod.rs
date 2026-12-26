@@ -73,13 +73,18 @@ impl Driver {
 		self.fused.ledger().last_seq() + 1
 	}
 
-	pub fn apply(&mut self, input: Input) -> Vec<Output> {
+	/// The record `input` would be journalled as next.
+	pub fn record(&self, input: Input) -> Record {
 		let seq = self.next_seq();
-		let record = Record {
+		Record {
 			seq,
 			timestamp: 1_000 + seq,
 			input,
-		};
+		}
+	}
+
+	pub fn apply(&mut self, input: Input) -> Vec<Output> {
+		let record = self.record(input);
 		self.fused.apply(&record).expect("record applies")
 	}
 }

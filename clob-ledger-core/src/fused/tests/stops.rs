@@ -1,11 +1,11 @@
 //! Stops through both halves: the signer, the nonce, the expiry, the mode, and the balance,
-//! and what comes back when a stop ends. `clob-engine-core/src/matcher/tests/stops.rs` covers
-//! the checks that need the market.
+//! and what comes back when a stop ends or runs. The files of the same name in
+//! `clob-engine-core/src/matcher/tests/` cover what needs the market, with `triggers.rs` and
+//! `cascade.rs` for running a stop.
 
 use super::*;
 use crate::ApproveAgent;
-use clob_engine_core::{Amend, CancelOrder, CancelReason, CancelTarget, OrderId};
-use proptest::prelude::*;
+use clob_engine_core::{CancelOrder, CancelReason, CancelTarget, OrderId};
 
 /// A stop in market 0, signed by the wallet and never expiring.
 fn stop(
@@ -381,92 +381,81 @@ fn disabling_a_market_refunds_its_stops() {
 	);
 }
 
-/// `u64::MAX` ticks of this size do not fit `u128`.
-const HUGE_TICK: u128 = (1 << 64) + 2;
-
-/// Stops at every scale, resting orders on `side` only so that nothing trades, cancels, amends,
-/// and a market that goes off and on. Few enough nonces that most of them name something.
-fn any_input(side: Side) -> impl Strategy<Value = Input> {
-	let ticks = || prop::sample::select(vec![0, 1, 2, 49, 51, u64::MAX / 2, u64::MAX]);
-	let lots = prop::sample::select(vec![1, 3, 1_000, u64::MAX]);
-	let sides = prop::sample::select(vec![Side::Buy, Side::Sell]);
-	let kind = prop::sample::select(vec![StopKind::Limit, StopKind::Market]);
-	let names = (1u8..=3, 1u64..=60, 1u64..=60);
-	(names, sides, kind, ticks(), ticks(), lots, 0..12).prop_map(
-		move |((account, nonce, other), stop_side, kind, trigger, price, qty, choice)| {
-			let account = acct(account);
-			match choice {
-				0 => Input::CancelOrder(CancelOrder {
-					account,
-					market: 0,
-					target: CancelTarget::Nonce(other),
-					signer: Signer::Account,
-				}),
-				1 => Input::CancelAll(CancelAll {
-					account,
-					market: None,
-					nonce,
-					signer: Signer::Account,
-				}),
-				2 => Input::Amend(Amend {
-					account,
-					market: 0,
-					order_nonce: other,
-					price_ticks: price,
-					qty_lots: qty,
-					nonce,
-					expiry: u64::MAX,
-					signer: Signer::Account,
-				}),
-				3..=5 => Input::PlaceOrder(limit(account, side, price, qty, nonce)),
-				_ => {
-					let price = if kind == StopKind::Market { 0 } else { price };
-					Input::PlaceStop(stop(account, stop_side, kind, trigger, price, qty, nonce))
-				}
-			}
-		},
-	)
+/// One lot trades at `price`: account 2 sells and account 3 buys.
+fn trade(h: &mut Harness, price: u64) -> Vec<Output> {
+	let nonce = h.next_seq() + 1_000;
+	h.place(limit(acct(2), Side::Sell, price, 1, nonce));
+	let outputs = h.place(limit(acct(3), Side::Buy, price, 1, nonce));
+	assert!(matches!(outputs[1], Output::Fill(_)), "{outputs:?}");
+	outputs
 }
 
-proptest! {
-	/// Whatever users send, `apply` never returns an `Err`, and no money appears or is lost.
-	#[test]
-	fn no_pending_stop_stops_the_exchange(
-		tick_size in prop::sample::select(vec![1, 1 << 40, HUGE_TICK, 1 << 100, u128::MAX]),
-		band_bps in prop::sample::select(vec![0, 9_999]),
-		(inputs, off) in prop::sample::select(vec![Side::Buy, Side::Sell])
-			.prop_flat_map(|side| prop::collection::vec(any_input(side), 1..60))
-			.prop_flat_map(|inputs| { let len = inputs.len(); (Just(inputs), 0..len) }),
-	) {
-		let rules = MarketConfig {
-			tick_size,
-			band_up_bps: band_bps,
-			band_down_bps: band_bps,
-			..config()
-		};
-		let mut h = Harness::new();
-		h.apply(Input::TreasurySet { account: TREASURY });
-		h.apply(Input::FeeAccountSet { account: FEES });
-		h.apply(market_created(0, rules));
-		for n in 1..=3 {
-			h.deposit(acct(n), QUOTE, 1 << 120);
-			h.deposit(acct(n), BASE, 1 << 120);
-		}
-		for (at, input) in inputs.into_iter().enumerate() {
-			let applied = h.try_apply(input.clone());
-			prop_assert!(applied.is_ok(), "{input:?}: {applied:?}");
-			if at == off {
-				for enabled in [false, true] {
-					let config = MarketConfig { enabled, ..rules };
-					h.apply(Input::MarketUpdated { id: 0, config });
-				}
-				prop_assert_eq!(h.stop_ids(), Vec::<OrderId>::new());
-			}
-		}
-		for asset in [BASE, QUOTE] {
-			let of_asset = h.fused.balances().filter(|(_, held, _, _)| *held == asset);
-			let total: u128 = of_asset.map(|(_, _, available, held)| available + held).sum();
-			prop_assert_eq!(total, 3 << 120);
-		}
-	}
+/// The trade that reaches a stop only queues it. Running it is a record of its own, whose
+/// refund and closed leg reach the ledger.
+#[test]
+fn a_triggered_stop_runs_and_settles_with_the_ledger() {
+	let mut h = funded();
+	h.deposit(acct(3), QUOTE, 100_000);
+	let rests = placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Limit, 52, 53, 1, 1),
+	);
+	let ends = placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Market, 52, 0, 1, 2),
+	);
+	assert!(!h.fused.has_triggered());
+	trade(&mut h, 52);
+	assert!(h.fused.has_triggered());
+	assert_eq!(h.fused.triggered_len(), 2);
+	assert!(h.fused.is_triggered(rests) && h.fused.is_triggered(ends));
+	assert_eq!(h.stop_ids(), [rests, ends]);
+	// 530 for the limit, and 570 for a market order at the top of the band around 52.
+	assert_eq!(h.of(1, QUOTE), (998_900, 1_100, 2));
+
+	let outputs = h.apply(Input::RunTriggeredStop);
+	assert_eq!(outputs[0], Output::StopTriggered { stop_id: rests });
+	assert!(matches!(outputs[2], Output::OrderRested { .. }));
+	assert_eq!(h.of(1, QUOTE), (998_900, 1_100, 2));
+	assert_eq!(h.open_ids(), [rests]);
+	assert!(!h.fused.is_triggered(rests));
+
+	let outputs = h.apply(Input::RunTriggeredStop);
+	assert_eq!(outputs[0], Output::StopTriggered { stop_id: ends });
+	assert!(matches!(outputs[2], Output::OrderCancelled { .. }));
+	assert_eq!(h.of(1, QUOTE), (999_470, 530, 1));
+	assert_eq!((h.fused.triggered_len(), h.stop_ids()), (0, vec![]));
+
+	h.apply(cancel(CancelTarget::Nonce(1), Signer::Account));
+	assert_eq!(h.of(1, QUOTE), (1_000_000, 0, 0));
+}
+
+/// The record always takes its seq, also when there is nothing to run or the exchange is not
+/// active.
+#[test]
+fn a_run_with_nothing_to_do_only_moves_time_on() {
+	let mut h = funded();
+	h.deposit(acct(3), QUOTE, 100_000);
+	let id = placed(&mut h, buy(1));
+	let idle = |h: &mut Harness, queued: usize| {
+		let before: Vec<_> = h.fused.balances().collect();
+		let seq = h.next_seq();
+		assert_eq!(h.apply(Input::RunTriggeredStop), []);
+		assert_eq!(h.fused.ledger().last_seq(), seq);
+		assert_eq!(h.fused.matcher().last_seq(), seq);
+		assert_eq!(h.fused.ledger().last_timestamp(), h.now - 1);
+		assert!(h.fused.balances().eq(before));
+		assert_eq!(h.fused.triggered_len(), queued);
+	};
+	idle(&mut h, 0);
+	trade(&mut h, 55);
+	h.apply(Input::ModeChanged {
+		mode: EngineMode::Draining,
+	});
+	idle(&mut h, 1);
+	h.apply(Input::ModeChanged {
+		mode: EngineMode::Active,
+	});
+	let outputs = h.apply(Input::RunTriggeredStop);
+	assert_eq!(outputs[0], Output::StopTriggered { stop_id: id });
 }

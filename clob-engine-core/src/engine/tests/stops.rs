@@ -1,8 +1,8 @@
-//! What the tests of stop orders share, and the cap slot of a queued stop. Placement and
-//! pending stops are covered in `matcher/tests/stops.rs`.
+//! What the tests of stop orders in `stops_lifecycle` share. Everything else about stops is
+//! covered in `matcher/tests/`.
 
 use super::*;
-use crate::{CancelOrder, CancelTarget, OrderId, PlaceStop, StopKind};
+use crate::{OrderId, PlaceStop, StopKind};
 
 /// A stop on market 0 that never expires.
 pub(super) fn stop(
@@ -57,28 +57,6 @@ pub(super) fn queue(h: &mut Harness, id: OrderId) {
 	h.engine.triggered.push_back(id);
 }
 
-pub(super) fn cancel(account: AccountId, market: u32, target: CancelTarget) -> Input {
-	Input::CancelOrder(CancelOrder {
-		account,
-		market,
-		target,
-		signer: Signer::Account,
-	})
-}
-
 pub(super) fn locked(h: &Harness, n: u8, asset: AssetKind) -> u128 {
 	h.engine.balance(&acct(n), asset).locked
-}
-
-#[test]
-fn a_queued_stop_keeps_its_cap_slot() {
-	let mut h = funded();
-	let id = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
-	);
-	queue(&mut h, id);
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
-	h.apply(cancel(acct(1), 0, CancelTarget::Id(id)));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 0);
 }

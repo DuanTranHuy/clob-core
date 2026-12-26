@@ -1,6 +1,7 @@
 mod agents;
 mod amend;
 mod cancel;
+mod huge_tick;
 mod place;
 mod stops;
 
@@ -332,6 +333,7 @@ fn the_matcher_hears_the_chain_inputs_it_needs() {
 			Input::FeeAccountSet { account },
 			MatcherInput::FeeAccountSet { account },
 		),
+		(Input::RunTriggeredStop, MatcherInput::RunTriggeredStop),
 		(Input::TreasurySet { account }, MatcherInput::Advance),
 	] {
 		assert_eq!(forwarded(&input), expected);
@@ -370,7 +372,6 @@ fn an_unsupported_input_is_refused_by_the_ledger() {
 	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
 	let who = acct(1);
 	let inputs = [
-		Input::RunTriggeredStop,
 		Input::WithdrawRequested {
 			id: 0,
 			who,

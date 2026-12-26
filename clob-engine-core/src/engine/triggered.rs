@@ -12,7 +12,7 @@ use scale_codec::{Compact, Decode, Encode, Error, Input, Output};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct TriggeredQueue {
+pub(crate) struct TriggeredQueue {
 	by_position: BTreeMap<u64, OrderId>,
 	position_of: BTreeMap<OrderId, u64>,
 	/// The position the next stop gets: above every one in use.
@@ -21,7 +21,7 @@ pub(super) struct TriggeredQueue {
 
 impl TriggeredQueue {
 	/// Adds `id` at the back. A stop already queued keeps its place.
-	pub(super) fn push_back(&mut self, id: OrderId) {
+	pub(crate) fn push_back(&mut self, id: OrderId) {
 		if self.position_of.contains_key(&id) {
 			return;
 		}
@@ -31,7 +31,7 @@ impl TriggeredQueue {
 		self.next = self.next.saturating_add(1);
 	}
 
-	pub(super) fn pop_front(&mut self) -> Option<OrderId> {
+	pub(crate) fn pop_front(&mut self) -> Option<OrderId> {
 		let (_, id) = self.by_position.pop_first()?;
 		self.position_of.remove(&id);
 		self.rewind();
@@ -39,7 +39,7 @@ impl TriggeredQueue {
 	}
 
 	/// Takes `id` out, wherever it waits. Returns whether it was queued.
-	pub(super) fn remove(&mut self, id: OrderId) -> bool {
+	pub(crate) fn remove(&mut self, id: OrderId) -> bool {
 		let Some(position) = self.position_of.remove(&id) else {
 			return false;
 		};
@@ -48,30 +48,30 @@ impl TriggeredQueue {
 		true
 	}
 
-	pub(super) fn extend(&mut self, ids: impl IntoIterator<Item = OrderId>) {
+	pub(crate) fn extend(&mut self, ids: impl IntoIterator<Item = OrderId>) {
 		for id in ids {
 			self.push_back(id);
 		}
 	}
 
-	pub(super) fn contains(&self, id: OrderId) -> bool {
+	pub(crate) fn contains(&self, id: OrderId) -> bool {
 		self.position_of.contains_key(&id)
 	}
 
 	/// The queued ids, front first.
-	pub(super) fn iter(&self) -> impl Iterator<Item = &OrderId> {
+	pub(crate) fn iter(&self) -> impl Iterator<Item = &OrderId> {
 		self.by_position.values()
 	}
 
-	pub(super) fn len(&self) -> usize {
+	pub(crate) fn len(&self) -> usize {
 		self.by_position.len()
 	}
 
-	pub(super) fn is_empty(&self) -> bool {
+	pub(crate) fn is_empty(&self) -> bool {
 		self.by_position.is_empty()
 	}
 
-	pub(super) fn clear(&mut self) {
+	pub(crate) fn clear(&mut self) {
 		self.by_position.clear();
 		self.position_of.clear();
 		self.next = 0;

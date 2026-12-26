@@ -21,6 +21,7 @@ pub use chain::ChainCursor;
 pub(crate) use open_counts::OpenCounts;
 pub(crate) use place::Taker;
 pub use stops::Stop;
+pub(crate) use triggered::TriggeredQueue;
 
 use crate::{
 	hash::keccak256, input::EngineMode, AccountId, AgentId, Balance, BalanceError, Balances, Book,
@@ -29,7 +30,6 @@ use crate::{
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
-use triggered::TriggeredQueue;
 
 /// The highest fill cap an engine may have, and the default. A trade's id is
 /// `seq * MAX_FILLS_PER_ORDER + index`, so a higher cap would give two trades one id.

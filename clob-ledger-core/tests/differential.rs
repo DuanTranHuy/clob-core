@@ -5,7 +5,8 @@
 mod common;
 
 use clob_engine_core::{
-	AccountId, FeeInterval, FillCap, Output, PlaceStop, RejectReason, Side, Signer, StopKind,
+	lock::stop_lock, AccountId, FeeInterval, FillCap, Output, PlaceStop, RejectReason, Side,
+	Signer, StopKind,
 };
 use clob_ledger_core::{Fused, FusedError, Input, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
@@ -95,25 +96,53 @@ fn refusal(stop: &PlaceStop, reason: RejectReason) -> Result<String, String> {
 	Ok(format!("{:?}", [refused]))
 }
 
+/// What is wrong with the lock of the stop that `record` places, if anything, on 0.2.1's state
+/// from before the record: it does not fit `u128`, or the free balance does not cover it.
+fn lock_fault(before: &Oracle, record: &Record) -> Option<RejectReason> {
+	let Input::PlaceStop(stop) = &record.input else {
+		return None;
+	};
+	let config = before.market_config(stop.market)?;
+	let Some((asset, lock)) = stop_lock(&config, stop) else {
+		return Some(RejectReason::Overflow);
+	};
+	let short = lock > before.available(&stop.account, asset);
+	short.then_some(RejectReason::InsufficientBalance)
+}
+
 /// Whether the split's answer to `record` is right, given 0.2.1's. They must be equal, but for
-/// a stop that fails the trigger or the cap check and also the lock or the funds check: 0.2.1
-/// names the first and the split the second, since its ledger checks the lock before the
+/// a stop that fails the trigger or the cap check and whose lock fails too, for `lock_fault`:
+/// 0.2.1 names the first and the split the second, since its ledger checks the lock before the
 /// matcher sees the stop.
 fn same_answer(
 	record: &Record,
+	lock_fault: Option<RejectReason>,
 	ours: &Result<String, String>,
 	theirs: &Result<String, String>,
 ) -> bool {
-	use RejectReason::{InsufficientBalance, Overflow, StopWouldTrigger, TooManyOpenOrders};
-	let Input::PlaceStop(stop) = &record.input else {
+	let (Input::PlaceStop(stop), Some(fault)) = (&record.input, lock_fault) else {
 		return ours == theirs;
 	};
-	let is_any = |answer: &Result<String, String>, reasons: [RejectReason; 2]| {
-		reasons.map(|reason| refusal(stop, reason)).contains(answer)
-	};
+	let first = [
+		RejectReason::StopWouldTrigger,
+		RejectReason::TooManyOpenOrders,
+	];
 	ours == theirs
-		|| is_any(theirs, [StopWouldTrigger, TooManyOpenOrders])
-			&& is_any(ours, [InsufficientBalance, Overflow])
+		|| first.map(|reason| refusal(stop, reason)).contains(theirs)
+			&& *ours == refusal(stop, fault)
+}
+
+/// Checks that the same stops wait to run on both sides. That they run in the same order shows
+/// in the outputs.
+fn check_triggered(fused: &Fused, oracle: &Oracle, record: &Record) -> Result<(), TestCaseError> {
+	let (has, len) = (oracle.has_triggered(), oracle.triggered_len());
+	prop_assert_eq!(fused.has_triggered(), has, "after {:?}", record);
+	prop_assert_eq!(fused.triggered_len(), len, "after {:?}", record);
+	for stop in fused.open_stops() {
+		let waits = oracle.is_triggered(stop.id);
+		prop_assert_eq!(fused.is_triggered(stop.id), waits, "{:?}", stop);
+	}
+	Ok(())
 }
 
 /// Applies `record`. A refusal must come from the ledger and change nothing, and the answer to
@@ -139,14 +168,16 @@ fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(
 	let mut oracle = Oracle::new(case.fill_cap);
 	case.play(|record| {
 		let answer = apply(&mut fused, record)?;
+		let fault = lock_fault(&oracle, record);
 		let expected = oracle.apply(record);
 		prop_assert!(
-			same_answer(record, &answer, &expected),
+			same_answer(record, fault, &answer, &expected),
 			"ours: {:?}\n0.2.1: {:?}\n{:?}",
 			answer,
 			expected,
 			record
 		);
+		check_triggered(&fused, &oracle, record)?;
 		let (ours, theirs) = (balances(&fused), oracle.balances());
 		// Neither side lists a zero, so equal keys are every key either side knows.
 		prop_assert!(
@@ -207,8 +238,9 @@ fn a_stop_with_two_faults_names_the_other_one() {
 		};
 		let ours = fused.apply(&record).map(|outputs| format!("{outputs:?}"));
 		let ours = ours.map_err(|error| format!("{error:?}"));
+		let fault = lock_fault(&oracle, &record);
 		let theirs = oracle.apply(&record);
-		assert!(same_answer(&record, &ours, &theirs), "{record:?}");
+		assert!(same_answer(&record, fault, &ours, &theirs), "{record:?}");
 		(ours, theirs)
 	};
 	let rules = MarketConfig {
@@ -262,6 +294,61 @@ fn a_stop_with_two_faults_names_the_other_one() {
 	check(stop(60, u64::MAX, 6), TooManyOpenOrders, Overflow);
 }
 
+/// The accepted pair needs a lock that really fails, for the reason the split names.
+#[test]
+fn a_stop_with_a_good_lock_has_no_second_answer() {
+	use RejectReason::{InsufficientBalance, Overflow, StopWouldTrigger};
+	let mut oracle = Oracle::new(FillCap::default().get());
+	let mut seq = 0;
+	let mut record = |input| {
+		seq += 1;
+		Record {
+			seq,
+			timestamp: 1_000,
+			input,
+		}
+	};
+	for input in [
+		Input::TreasurySet { account: TREASURY },
+		Input::FeeAccountSet { account: FEES },
+		market_created(0, 0),
+		Input::Deposited {
+			who: acct(1),
+			asset: QUOTE,
+			amount: 600,
+		},
+	] {
+		assert!(oracle.apply(&record(input)).is_ok());
+	}
+	// The market is at 50, so each would trigger at once. One lot locks all 600.
+	for (price_ticks, qty_lots, fault) in [
+		(60, 1, None),
+		(60, 2, Some(InsufficientBalance)),
+		(u64::MAX, u64::MAX, Some(Overflow)),
+	] {
+		let stop = PlaceStop {
+			account: acct(1),
+			market: 0,
+			side: Side::Buy,
+			kind: StopKind::Limit,
+			trigger_ticks: 50,
+			price_ticks,
+			qty_lots,
+			nonce: 1,
+			expiry: u64::MAX,
+			signer: Signer::Account,
+		};
+		let record = record(Input::PlaceStop(stop));
+		let found = lock_fault(&oracle, &record);
+		assert_eq!(found, fault);
+		let theirs = refusal(&stop, StopWouldTrigger);
+		for reason in [InsufficientBalance, Overflow] {
+			let accepted = same_answer(&record, found, &refusal(&stop, reason), &theirs);
+			assert_eq!(accepted, fault == Some(reason), "{stop:?} {reason:?}");
+		}
+	}
+}
+
 proptest! {
 	#![proptest_config(ProptestConfig::with_cases(CASES))]
 
@@ -283,9 +370,10 @@ proptest! {
 		compare(&prompt, |ours, theirs| ours == theirs)?;
 	}
 
-	/// Stops wait, are cancelled, and go when their market is disabled. No trade reaches one.
+	/// Stops wait, trigger, queue, and run between other records; their own fills trigger more.
+	/// They are cancelled, and go when their market is disabled, before and after they trigger.
 	#[test]
-	fn fused_matches_v02_with_stop_placement(
+	fn fused_matches_v02_with_triggers(
 		case in stop_case(),
 		prompt in prompt_fee_stop_case(),
 	) {
