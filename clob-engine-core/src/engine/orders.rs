@@ -1,22 +1,8 @@
 //! The order index: the books plus lookups by id, by account, and by nonce.
 
 use super::{CoreError, Engine, Order};
-use crate::{base_units, quote_units, CancelReason, OrderId, Output, Side};
-use clob_primitives::{AssetKind, MarketConfig, MarketId};
-
-/// What an order on `side` at `price_ticks` locks for `lots` lots: quote for a buy, base for
-/// a sell. `None` on overflow.
-pub(super) fn lock_of(
-	config: &MarketConfig,
-	side: Side,
-	price_ticks: u64,
-	lots: u64,
-) -> Option<(AssetKind, u128)> {
-	match side {
-		Side::Buy => Some((config.quote, quote_units(config, price_ticks, lots)?)),
-		Side::Sell => Some((config.base, base_units(config, lots)?)),
-	}
-}
+use crate::{CancelReason, OrderId, Output, Side};
+use clob_primitives::MarketId;
 
 impl Engine {
 	/// Puts an order on its book and in every index. Its funds must already be locked.

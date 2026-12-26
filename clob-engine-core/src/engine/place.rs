@@ -1,9 +1,12 @@
 //! `PlaceOrder`: checks, matching with price-time priority, and resting the rest.
 
-use super::{orders::lock_of, CoreError, Engine, Market, Order};
+use super::{CoreError, Engine, Market, Order};
 use crate::{
-	base_units, crosses, fee, input::EngineMode, quote_units, AccountId, Book, CancelReason, Fill,
-	OrderId, OrderKind, Output, PlaceOrder, RejectReason, Side, TimeInForce, Timestamp,
+	base_units, crosses, fee,
+	input::EngineMode,
+	lock::{lock_of, order_funds, order_is_well_formed, OrderFunds},
+	quote_units, AccountId, Book, CancelReason, Fill, OrderId, OrderKind, Output, PlaceOrder,
+	RejectReason, Side, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 
@@ -65,13 +68,10 @@ fn rejected(order: &PlaceOrder, reason: RejectReason) -> Vec<Output> {
 
 /// How `order` pays. `None` if what it locks does not fit in `u128`.
 fn funding(config: &MarketConfig, order: &PlaceOrder) -> Option<Funding> {
-	match (order.side, order.kind) {
-		(Side::Buy, OrderKind::Market) => Some(Funding::Available),
-		_ => {
-			let (asset, amount) = lock_of(config, order.side, order.price_ticks, order.qty_lots)?;
-			Some(Funding::Locked { asset, amount })
-		}
-	}
+	Some(match order_funds(config, order)? {
+		OrderFunds::Lock { asset, amount } => Funding::Locked { asset, amount },
+		OrderFunds::QuoteBudget => Funding::Available,
+	})
 }
 
 /// Whether `price` is inside `band` for `side`: a buy may not exceed the first bound, a sell
@@ -146,14 +146,7 @@ impl Engine {
 
 	fn check(&self, now: Timestamp, order: &PlaceOrder) -> Result<Accepted, RejectReason> {
 		let (market, fee_account) = self.tradable(now, order.expiry, order.market)?;
-		// A limit order needs a price. A market order has none, and it never rests, so it
-		// cannot be post-only.
-		let well_formed = order.qty_lots > 0
-			&& match order.kind {
-				OrderKind::Limit => order.price_ticks > 0,
-				OrderKind::Market => order.price_ticks == 0 && order.tif != TimeInForce::PostOnly,
-			};
-		if !well_formed {
+		if !order_is_well_formed(order) {
 			return Err(RejectReason::InvalidOrder);
 		}
 		let config = market.config;

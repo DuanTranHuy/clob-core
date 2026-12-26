@@ -1,7 +1,8 @@
 //! `CancelOrder`, and cancelling orders and stops on the core's own initiative.
 
-use super::{orders::lock_of, stops::locked_asset, CoreError, Engine};
+use super::{CoreError, Engine};
 use crate::{
+	lock::{lock_of, locked_asset},
 	AccountId, CancelAll, CancelOrder, CancelReason, CancelTarget, OrderId, Output, RejectReason,
 	Timestamp,
 };

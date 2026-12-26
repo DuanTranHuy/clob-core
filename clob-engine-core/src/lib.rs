@@ -151,6 +151,8 @@ mod book;
 mod engine;
 pub mod hash;
 mod input;
+pub mod lock;
+mod message;
 mod nonce;
 mod output;
 mod snapshot;
@@ -168,6 +170,7 @@ pub use input::{
 	Amend, ApproveAgent, CancelAll, CancelOrder, CancelTarget, EngineMode, Input, PlaceOrder,
 	PlaceStop, Record, RevokeAgent,
 };
+pub use message::{Funds, GroupId, Message, Return, Source};
 pub(crate) use nonce::NonceWindow;
 pub use output::{CancelReason, Fill, Output, RejectReason};
 pub use snapshot::{

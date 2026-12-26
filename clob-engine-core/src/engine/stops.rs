@@ -4,15 +4,16 @@
 //! fills reached; each `Input::RunTriggeredStop` then runs one queued stop as an order.
 
 use super::{
-	orders::lock_of,
 	place::{within_band, Accepted, Funding, Taker},
 	CoreError, Engine,
 };
 use crate::{
-	input::EngineMode, AccountId, CancelReason, OrderId, OrderKind, Output, PlaceStop,
-	RejectReason, Side, StopKind, TimeInForce, Timestamp,
+	input::EngineMode,
+	lock::{locked_asset, stop_is_well_formed, stop_lock},
+	AccountId, CancelReason, OrderId, OrderKind, Output, PlaceStop, RejectReason, Side, StopKind,
+	TimeInForce, Timestamp,
 };
-use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use clob_primitives::{AssetKind, MarketId, Seq};
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,14 +43,6 @@ pub struct Stop {
 	/// `price_ticks`, as a limit buy does. A stop-market buy locks quote for `qty_lots` at the
 	/// highest buy price the band allows around `trigger_ticks`.
 	pub locked: u128,
-}
-
-/// The asset an order or stop on `side` locks: quote for a buy, base for a sell.
-pub(super) fn locked_asset(config: &MarketConfig, side: Side) -> AssetKind {
-	match side {
-		Side::Buy => config.quote,
-		Side::Sell => config.base,
-	}
 }
 
 impl Engine {
@@ -110,21 +103,7 @@ impl Engine {
 	) -> Result<(AssetKind, u128), RejectReason> {
 		let (market, _) = self.tradable(now, stop.expiry, stop.market)?;
 		let config = market.config;
-		let well_formed = stop.qty_lots > 0
-			&& stop.trigger_ticks > 0
-			&& match stop.kind {
-				StopKind::Limit => stop.price_ticks > 0,
-				StopKind::Market => stop.price_ticks == 0,
-			};
-		// A stop-market has no price of its own. The band on its side is all that bounds the
-		// price it trades at when it runs, and a buy locks at the top of the band around its
-		// trigger, so the market needs that band.
-		let side_band_bps = match stop.side {
-			Side::Buy => config.band_up_bps,
-			Side::Sell => config.band_down_bps,
-		};
-		let unbounded = stop.kind == StopKind::Market && side_band_bps == 0;
-		if !well_formed || unbounded {
+		if !stop_is_well_formed(&config, stop) {
 			return Err(RejectReason::InvalidOrder);
 		}
 		let reference = market.reference_price_ticks;
@@ -138,15 +117,7 @@ impl Engine {
 		if self.open_order_count(&stop.account, stop.market) >= config.max_open_orders {
 			return Err(RejectReason::TooManyOpenOrders);
 		}
-		let lock_price = match (stop.side, stop.kind) {
-			(Side::Buy, StopKind::Market) => config
-				.band_bounds(stop.trigger_ticks)
-				.0
-				.ok_or(RejectReason::Overflow)?,
-			_ => stop.price_ticks,
-		};
-		let (asset, locked) =
-			lock_of(&config, stop.side, lock_price, stop.qty_lots).ok_or(RejectReason::Overflow)?;
+		let (asset, locked) = stop_lock(&config, stop).ok_or(RejectReason::Overflow)?;
 		if self.balances.get(&stop.account, asset).available < locked {
 			return Err(RejectReason::InsufficientBalance);
 		}

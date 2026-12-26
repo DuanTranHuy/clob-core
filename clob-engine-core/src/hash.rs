@@ -16,12 +16,12 @@ pub(crate) const NODE_TAG: u8 = 0x01;
 pub const EMPTY_ROOT: Root = [0u8; 32];
 
 /// Keccak-256 of `data`.
-pub(crate) fn keccak256(data: &[u8]) -> Root {
+pub fn keccak256(data: &[u8]) -> Root {
 	Keccak256::digest(data).into()
 }
 
 /// Hash of one SCALE-encoded leaf.
-pub(crate) fn leaf_hash(encoded: &[u8]) -> Root {
+pub fn leaf_hash(encoded: &[u8]) -> Root {
 	let mut hasher = Keccak256::new();
 	hasher.update([LEAF_TAG]);
 	hasher.update(encoded);
