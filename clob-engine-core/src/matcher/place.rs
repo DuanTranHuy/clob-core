@@ -118,10 +118,14 @@ impl Matcher {
 		order: &PlaceOrder,
 		funds: Funds,
 	) -> Result<Vec<Output>, MatcherError> {
-		match self.check(order, funds) {
-			Ok(accepted) => self.execute(id, order, &accepted),
-			Err(reason) => Ok(rejected(order, reason)),
+		let accepted = match self.check(order, funds) {
+			Ok(accepted) => accepted,
+			Err(reason) => return Ok(rejected(order, reason)),
+		};
+		if order.tif == TimeInForce::Fok && !self.fok_fillable(order, &accepted)? {
+			return Ok(rejected(order, RejectReason::FokNotFilled));
 		}
+		self.execute(id, order, &accepted)
 	}
 
 	/// What every action that can trade needs: the exchange is active, the market is listed
@@ -141,6 +145,7 @@ impl Matcher {
 		Ok((market, fee_account))
 	}
 
+	/// Every check but the last, whether a FOK would fill whole.
 	fn check(&self, order: &PlaceOrder, funds: Funds) -> Result<Accepted, RejectReason> {
 		let (market, fee_account) = self.trading(order.market)?;
 		if !order_is_well_formed(order) {
@@ -164,26 +169,23 @@ impl Matcher {
 		if order.kind == OrderKind::Limit && !within_band(order.side, order.price_ticks, band) {
 			return Err(RejectReason::PriceOutOfBand);
 		}
-		let accepted = Accepted {
+		Ok(Accepted {
 			config,
 			funding,
 			fee_account,
 			band,
-		};
-		if order.tif == TimeInForce::Fok && !self.fok_fillable(order, &accepted) {
-			return Err(RejectReason::FokNotFilled);
-		}
-		Ok(accepted)
+		})
 	}
 
 	/// Whether the match loop would fill all of the FOK `order`. A read-only walk of the
 	/// opposite side that mirrors the loop: it stops at the limit price or the band, skips
 	/// the account's own makers (STP cancels those, it does not fill them), counts at most
 	/// `fill_cap` foreign makers, and for a market buy stops where its budget runs out.
-	fn fok_fillable(&self, order: &PlaceOrder, accepted: &Accepted) -> bool {
-		let Some(market) = self.markets.get(&order.market) else {
-			return false;
-		};
+	fn fok_fillable(&self, order: &PlaceOrder, accepted: &Accepted) -> Result<bool, MatcherError> {
+		let market = self
+			.markets
+			.get(&order.market)
+			.ok_or(MatcherError::UnknownMarket(order.market))?;
 		let config = &accepted.config;
 		let mut quote_left = match accepted.funding {
 			Funding::Budget { amount } => Some(amount),
@@ -201,9 +203,10 @@ impl Matcher {
 			if order.kind == OrderKind::Market && !within_band(order.side, price, accepted.band) {
 				break;
 			}
-			let Some(maker) = self.orders.get(&maker_id) else {
-				return false;
-			};
+			let maker = self
+				.orders
+				.get(&maker_id)
+				.ok_or(MatcherError::BookCorrupt(maker_id))?;
 			if maker.account == order.account {
 				continue;
 			}
@@ -214,7 +217,7 @@ impl Matcher {
 			if let Some(left) = quote_left.as_mut() {
 				let Some(per_lot) = quote_units(config, price, 1).filter(|per_lot| *per_lot > 0)
 				else {
-					return false;
+					return Ok(false);
 				};
 				let affordable = u64::try_from(*left / per_lot).unwrap_or(u64::MAX);
 				lots = lots.min(affordable);
@@ -222,14 +225,14 @@ impl Matcher {
 					break;
 				}
 				let Some(cost) = quote_units(config, price, lots) else {
-					return false;
+					return Ok(false);
 				};
 				*left = left.saturating_sub(cost);
 			}
 			remaining -= lots;
 			makers += 1;
 		}
-		remaining == 0
+		Ok(remaining == 0)
 	}
 
 	fn execute(
@@ -480,12 +483,16 @@ impl Matcher {
 		let left = maker.remaining_lots - lots;
 		if left == 0 {
 			self.remove_order(maker.id)?;
-		} else if let Some(resting) = self.orders.get_mut(&maker.id) {
-			resting.remaining_lots = left;
+		} else {
+			self.orders
+				.get_mut(&maker.id)
+				.ok_or(MatcherError::BookCorrupt(maker.id))?
+				.remaining_lots = left;
 		}
-		if let Some(market) = self.markets.get_mut(&order.market) {
-			market.reference_price_ticks = maker.price_ticks;
-		}
+		self.markets
+			.get_mut(&order.market)
+			.ok_or(MatcherError::UnknownMarket(order.market))?
+			.reference_price_ticks = maker.price_ticks;
 		Ok(fill)
 	}
 }

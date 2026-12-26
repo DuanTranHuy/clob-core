@@ -43,6 +43,9 @@
 //! Load a snapshot with [`decode_fused_snapshot`], or [`decode_ledger_snapshot`] for a ledger
 //! alone, with the same configuration as before, and apply every saved record after its `seq`.
 //!
+//! A snapshot's checksum and hash find damage, not forgery. Take its bytes from a source you trust,
+//! or compare the state hash with one you trust.
+//!
 //! To read a chain again from the right place, use [`Ledger::chain_cursor`]. With no cursor,
 //! start at block 1. If it [is complete](ChainCursor::is_complete), go on with the next block.
 //! Otherwise go back to its block and skip the first `seen` inputs, with no new

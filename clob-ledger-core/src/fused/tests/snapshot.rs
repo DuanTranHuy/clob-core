@@ -5,8 +5,8 @@
 use super::*;
 use crate::{decode_fused_snapshot, encode_fused_snapshot, encode_ledger_snapshot};
 use clob_engine_core::{
-	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, GroupId, Market, MatcherRecord,
-	OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, Funds, GroupId, Market,
+	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
 };
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,12 +24,35 @@ fn decode(bytes: &[u8], seq: Seq) -> Result<Fused, &'static str> {
 	decode_fused_snapshot(bytes, seq, FillCap::default(), FeeInterval::default(), 20)
 }
 
-/// Account 1 holds 1,000 and has an order for 500 of it.
+/// Account 1 holds 1,100 and has an order for 500 of it.
 fn with_an_order() -> Harness {
 	let mut h = Harness::listed();
-	h.deposit(acct(1), QUOTE, 1_000);
+	h.deposit(acct(1), QUOTE, 1_100);
 	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
 	h
+}
+
+fn quote(amount: u128) -> Funds {
+	Funds {
+		asset: QUOTE,
+		amount,
+	}
+}
+
+/// A stop-limit buy of one lot that locks 520.
+fn stop(account: AccountId, nonce: u64) -> PlaceStop {
+	PlaceStop {
+		account,
+		market: 0,
+		side: Side::Buy,
+		kind: StopKind::Limit,
+		trigger_ticks: 52,
+		price_ticks: 52,
+		qty_lots: 1,
+		nonce,
+		expiry: u64::MAX,
+		signer: Signer::Account,
+	}
 }
 
 #[test]
@@ -99,6 +122,38 @@ fn halves_that_disagree_are_refused() {
 			advance(),
 			h.now,
 			Some("open orders"),
+		),
+		(
+			"an order's nonce",
+			Input::PlaceOrder(limit(acct(1), Side::Buy, 50, 1, 2)),
+			MatcherInput::Message {
+				source: Source {
+					from: LEDGER_GROUP,
+					seq,
+				},
+				message: Message::Place {
+					order: limit(acct(1), Side::Buy, 50, 1, 3),
+					funds: quote(500),
+				},
+			},
+			h.now,
+			Some("nonce that is not spent"),
+		),
+		(
+			"a stop's nonce",
+			Input::PlaceStop(stop(acct(1), 2)),
+			MatcherInput::Message {
+				source: Source {
+					from: LEDGER_GROUP,
+					seq,
+				},
+				message: Message::PlaceStop {
+					stop: stop(acct(1), 3),
+					funds: quote(520),
+				},
+			},
+			h.now,
+			Some("nonce that is not spent"),
 		),
 		(
 			"a request",
@@ -223,6 +278,63 @@ fn an_error_of_either_half_names_the_half() {
 	}
 }
 
+/// Wherever the money of an asset is, all of it together must fit `u128`: later records add the
+/// parts up.
+#[test]
+fn a_supply_that_does_not_fit_is_refused() {
+	let withdraw = |asset, amount| Input::WithdrawRequested {
+		id: 1,
+		who: acct(1),
+		asset,
+		amount,
+	};
+	// Account 1 has some of the asset free, in a payout, locked, and as a fee that waits.
+	let mut free = Harness::listed();
+	free.deposit(acct(1), QUOTE, 5);
+	let mut paid = free.clone();
+	paid.apply(withdraw(QUOTE, 5));
+	let mut locked = Harness::listed();
+	locked.deposit(acct(1), QUOTE, 500);
+	locked.place(limit(acct(1), Side::Buy, 50, 1, 1));
+	let mut accrued = Harness::listed();
+	accrued.deposit(acct(1), QUOTE, 500);
+	accrued.deposit(acct(2), BASE, 100);
+	accrued.place(limit(acct(2), Side::Sell, 50, 1, 1));
+	accrued.place(limit(acct(1), Side::Buy, 50, 1, 1));
+	accrued.apply(Input::WithdrawRequested {
+		id: 1,
+		who: acct(2),
+		asset: QUOTE,
+		amount: u128::MAX,
+	});
+	accrued.apply(Input::Withdrawn { id: 1 });
+	assert_eq!(accrued.fused.matcher().accrued(&FEES, QUOTE), 1);
+	for (what, h, there) in [
+		("free", free, 5),
+		("paid", paid, 5),
+		("locked", locked, 500),
+		("accrued", accrued, 1),
+	] {
+		let fill = |h: &Harness, amount| {
+			let mut fused = h.fused.clone();
+			let record = h.record(Input::Deposited {
+				who: acct(9),
+				asset: QUOTE,
+				amount,
+			});
+			fused.apply(&record).expect("applies");
+			decode(&encode_fused_snapshot(&fused).expect("whole"), record.seq)
+		};
+		assert!(fill(&h, u128::MAX - there).is_ok(), "{what}");
+		let refused = fill(&h, u128::MAX - there + 1);
+		assert_eq!(
+			refused,
+			Err("there is more of an asset than u128 holds"),
+			"{what}"
+		);
+	}
+}
+
 type ByAsset<T> = BTreeMap<(AccountId, AssetKind), T>;
 
 /// The stored fields of a [`Matcher`](clob_engine_core::Matcher), in order. The fields are
@@ -253,18 +365,7 @@ fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
 	let shared = h.open_ids()[0];
 	h.deposit(acct(2), QUOTE, 1_000);
 	let from = h.next_seq();
-	h.apply(Input::PlaceStop(PlaceStop {
-		account: acct(2),
-		market: 0,
-		side: Side::Buy,
-		kind: StopKind::Limit,
-		trigger_ticks: 52,
-		price_ticks: 52,
-		qty_lots: 1,
-		nonce: 1,
-		expiry: u64::MAX,
-		signer: Signer::Account,
-	}));
+	h.apply(Input::PlaceStop(stop(acct(2), 1)));
 	let seq = h.fused.ledger().last_seq();
 	let good = encode_fused_snapshot(&h.fused).expect("whole");
 	let matcher = encode_matcher_snapshot(h.fused.matcher());

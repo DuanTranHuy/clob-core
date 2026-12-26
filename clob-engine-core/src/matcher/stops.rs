@@ -113,14 +113,16 @@ impl Matcher {
 			.stops
 			.remove(&id)
 			.ok_or(MatcherError::BookCorrupt(id))?;
-		self.stops_by_market.remove(&(stop.market, id));
+		if !self.stops_by_market.remove(&(stop.market, id)) {
+			return Err(MatcherError::BookCorrupt(id));
+		}
 		// A stop is in the trigger index while pending and in the queue once triggered.
 		let key = (stop.market, stop.side, stop.trigger_ticks, id);
 		if self.stops_by_trigger.remove(&key).is_none() && !self.triggered.remove(id) {
 			return Err(MatcherError::BookCorrupt(id));
 		}
 		self.unindex_open(stop.account, stop.market, id)?;
-		self.by_nonce.remove(&(stop.account, stop.nonce));
+		self.unindex_nonce(stop.account, stop.nonce, id)?;
 		Ok(stop)
 	}
 

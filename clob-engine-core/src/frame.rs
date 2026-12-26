@@ -4,6 +4,9 @@
 //! Layout: `magic: 8 bytes | version: u32 LE | crc32(body): u32 LE | body`, where
 //! `body = seq: u64 LE | keccak256(state): 32 bytes | state` and `state` is the SCALE encoding
 //! of the state after record `seq`.
+//!
+//! The checksum and the hash find damage, not forgery: whoever writes the bytes can write both to
+//! match. Take the bytes from a source you trust, or compare the state hash with one you trust.
 
 use crate::hash::keccak256;
 use clob_primitives::Seq;

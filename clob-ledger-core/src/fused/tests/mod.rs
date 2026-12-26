@@ -17,6 +17,7 @@ use clob_engine_core::{
 	Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use std::collections::BTreeMap;
 
 const BASE: AssetKind = AssetKind::Asset(1);
 const QUOTE: AssetKind = AssetKind::Native;
@@ -129,18 +130,33 @@ impl Harness {
 	}
 
 	/// Every record the ledger refuses, in any test, must leave everything as it was. After any
-	/// other, a snapshot gives the same exchange back.
+	/// other, a snapshot gives the same exchange back, unless there is more of an asset than an
+	/// exchange may have.
 	fn try_apply(&mut self, input: Input) -> Result<Vec<Output>, FusedError> {
 		let record = self.record(input);
 		let before = self.fused.clone();
 		let outputs = self.fused.apply(&record).inspect_err(|_| {
 			assert_eq!(self.fused, before, "a refused record changes nothing");
 		})?;
-		assert_eq!(snapshot::restored(&self.fused), self.fused);
+		if self.supply_fits() {
+			assert_eq!(snapshot::restored(&self.fused), self.fused);
+		}
 		self.check_cancel_prediction(before, &record, &outputs);
 		self.seq += 1;
 		self.now += 1;
 		Ok(outputs)
+	}
+
+	/// Whether all there is of each asset, but for open payouts, fits `u128`.
+	fn supply_fits(&self) -> bool {
+		let mut supply: BTreeMap<AssetKind, u128> = BTreeMap::new();
+		self.fused.balances().all(|(_, asset, available, held)| {
+			let sum = supply.entry(asset).or_default();
+			let more = sum
+				.checked_add(available)
+				.and_then(|sum| sum.checked_add(held));
+			more.map(|more| *sum = more).is_some()
+		})
 	}
 
 	/// Every cancel and cancel-all any test applies checks `cancel_rejection` and

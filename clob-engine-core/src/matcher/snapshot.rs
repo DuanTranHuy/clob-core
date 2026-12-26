@@ -37,6 +37,9 @@ pub fn encode_matcher_snapshot(matcher: &Matcher) -> Vec<u8> {
 /// Decodes and checks a snapshot that must hold the state after record `seq`. Pass the fill cap
 /// and the fee interval the journal is written with: a snapshot cannot tell if they are wrong.
 /// The error names the first check that failed.
+///
+/// The checksum and the hash find damage, not forgery: whoever writes the bytes can write both to
+/// match. Take the bytes from a source you trust, or compare the state hash with one you trust.
 pub fn decode_matcher_snapshot(
 	bytes: &[u8],
 	seq: Seq,

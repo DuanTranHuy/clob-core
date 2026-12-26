@@ -1,0 +1,142 @@
+//! Records that would break an index, which are refused before they do, and indexes that are
+//! broken already, which stop the matcher instead of giving a wrong answer.
+
+use super::{
+	stops::{placed, stop},
+	triggers::queue,
+	*,
+};
+use crate::{EngineMode, OrderId, StopKind};
+
+fn order_with(nonce: u64) -> Message {
+	Message::Place {
+		order: limit(acct(1), Side::Buy, 48, 1, nonce),
+		funds: quote(480),
+	}
+}
+
+fn stop_with(nonce: u64) -> Message {
+	Message::PlaceStop {
+		stop: stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, nonce),
+		funds: quote(560),
+	}
+}
+
+/// The harness checks that the refusal changes nothing.
+#[test]
+fn a_nonce_that_is_open_is_not_taken_again() {
+	let mut h = funded();
+	h.place(limit(acct(1), Side::Buy, 48, 1, 1));
+	placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2),
+	);
+	let queued = placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Limit, 52, 53, 1, 3),
+	);
+	queue(&mut h, queued);
+	for nonce in [1, 2, 3] {
+		for again in [order_with(nonce), stop_with(nonce)] {
+			let refused = h.try_apply(message(h.seq + 1, again));
+			let error = MatcherError::NonceInUse {
+				account: acct(1),
+				nonce,
+			};
+			assert_eq!(refused, Err(error), "{again:?}");
+		}
+	}
+	// It is the account's own.
+	h.place(limit(acct(2), Side::Buy, 48, 1, 1));
+	assert_eq!(h.matcher.by_nonce.len(), 4);
+}
+
+#[test]
+fn a_new_epoch_needs_a_freeze() {
+	let mut h = funded();
+	h.place(limit(acct(1), Side::Buy, 48, 1, 1));
+	for mode in [EngineMode::Active, EngineMode::Draining] {
+		h.apply(MatcherInput::ModeChanged { mode });
+		assert_eq!(
+			h.try_apply(MatcherInput::Unfrozen { epoch: 1 }),
+			Err(MatcherError::NotFrozen)
+		);
+	}
+	assert_eq!(h.matcher.open_orders().count(), 1);
+}
+
+/// Breaks one index of a matcher with this order and this stop, both of account 1.
+type Fault = fn(&mut Matcher, OrderId, OrderId);
+
+#[test]
+fn a_broken_index_is_fatal() {
+	let mut h = funded();
+	let order = h.next_seq();
+	h.place(limit(acct(1), Side::Sell, 52, 1, 1));
+	let waiting = placed(
+		&mut h,
+		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2),
+	);
+	let cancel = |id| Message::Cancel {
+		cancel: cancel_order(acct(1), 0, CancelTarget::Id(id)),
+	};
+	let fok = Message::Place {
+		order: PlaceOrder {
+			tif: TimeInForce::Fok,
+			..limit(acct(2), Side::Buy, 52, 1, 1)
+		},
+		funds: quote(520),
+	};
+	let cases: [(&str, Fault, Message, OrderId); 6] = [
+		(
+			"order by account",
+			|m, order, _| assert!(m.by_account.remove(&(acct(1), order))),
+			cancel(order),
+			order,
+		),
+		(
+			"order by nonce",
+			|m, _, _| assert!(m.by_nonce.remove(&(acct(1), 1)).is_some()),
+			cancel(order),
+			order,
+		),
+		(
+			"stop by account",
+			|m, _, stop| assert!(m.by_account.remove(&(acct(1), stop))),
+			cancel(waiting),
+			waiting,
+		),
+		(
+			"stop by nonce",
+			|m, _, _| assert!(m.by_nonce.remove(&(acct(1), 2)).is_some()),
+			cancel(waiting),
+			waiting,
+		),
+		(
+			"stop by market",
+			|m, _, stop| assert!(m.stops_by_market.remove(&(0, stop))),
+			cancel(waiting),
+			waiting,
+		),
+		(
+			"order on the book only",
+			|m, order, _| assert!(m.orders.remove(&order).is_some()),
+			fok,
+			order,
+		),
+	];
+	for (what, fault, sent, id) in cases {
+		let mut broken = h.matcher.clone();
+		fault(&mut broken, order, waiting);
+		let record = MatcherRecord {
+			seq: h.seq + 1,
+			timestamp: h.now,
+			input: message(h.seq + 1, sent),
+		};
+		let answer = broken.apply(&record);
+		assert_eq!(answer, Err(MatcherError::BookCorrupt(id)), "{what}");
+	}
+	// An id that is open already cannot come in again.
+	let twice = h.matcher.index_open(acct(1), 0, order);
+	assert_eq!(twice, Err(MatcherError::BookCorrupt(order)));
+}

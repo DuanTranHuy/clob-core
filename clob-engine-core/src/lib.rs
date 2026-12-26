@@ -37,6 +37,9 @@
 //! Load a snapshot with [`decode_matcher_snapshot`], with the same [`FillCap`] and
 //! [`FeeInterval`] as before, and apply every saved record after the snapshot's `seq`.
 //!
+//! A snapshot's checksum and hash find damage, not forgery. Take its bytes from a source you trust,
+//! or compare the state hash with one you trust.
+//!
 //! Keep the records: a release that changes [`MATCHER_SNAPSHOT_VERSION`] refuses older
 //! snapshots. The changelog says how to move over, and whether older records still give the
 //! same state.

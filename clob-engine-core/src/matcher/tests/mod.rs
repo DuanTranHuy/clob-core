@@ -6,6 +6,7 @@ mod cancel_all_timing;
 mod cap_timing;
 mod caps;
 mod cascade;
+mod corrupt;
 mod fees;
 mod fok;
 mod frozen;

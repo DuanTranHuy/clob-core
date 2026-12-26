@@ -22,19 +22,20 @@ impl Matcher {
 			.unwrap_or(0)
 	}
 
-	/// Adds the resting order or stop `id` to the account index and takes its cap slot.
+	/// Adds the resting order or stop `id` to the account index and takes its cap slot. It must
+	/// not be in the index yet.
 	pub(super) fn index_open(
 		&mut self,
 		account: AccountId,
 		market: MarketId,
 		id: OrderId,
 	) -> Result<(), MatcherError> {
-		if self.by_account.insert((account, id)) {
-			let count = self.open_counts.entry((account, market)).or_insert(0);
-			*count = count.checked_add(1).ok_or(MatcherError::Overflow)?;
-			self.legs.indexed(account, market)?;
+		if !self.by_account.insert((account, id)) {
+			return Err(MatcherError::BookCorrupt(id));
 		}
-		Ok(())
+		let count = self.open_counts.entry((account, market)).or_insert(0);
+		*count = count.checked_add(1).ok_or(MatcherError::Overflow)?;
+		self.legs.indexed(account, market)
 	}
 
 	/// Takes the resting order or stop `id` out of the account index and gives its cap slot
@@ -46,7 +47,7 @@ impl Matcher {
 		id: OrderId,
 	) -> Result<(), MatcherError> {
 		if !self.by_account.remove(&(account, id)) {
-			return Ok(());
+			return Err(MatcherError::BookCorrupt(id));
 		}
 		self.legs.unindexed(account, market)?;
 		let key = (account, market);

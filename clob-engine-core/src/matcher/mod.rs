@@ -98,7 +98,8 @@ pub enum MatcherInput {
 	RunTriggeredStop,
 	/// The chain left frozen mode and started this epoch. Every order, stop, and fee of the old
 	/// one is gone, with its money: the ledger takes the balances of the new one from the chain.
-	/// Send it only after the ledger accepted the epoch, since the matcher checks nothing.
+	/// Send it only after the ledger accepted the epoch, since the matcher checks only that the
+	/// exchange is frozen.
 	Unfrozen {
 		/// The new epoch.
 		epoch: Epoch,
@@ -157,8 +158,8 @@ pub enum MatcherError {
 	/// `MarketUpdated` changes a field that is fixed at listing.
 	#[error("market {0} update changes its assets, tick size, or lot size")]
 	MarketChanged(MarketId),
-	/// The book and the order index disagree.
-	#[error("order {0} is on a book but not in the order index")]
+	/// The book and the indexes of orders and stops disagree about this order or stop.
+	#[error("the book and the indexes disagree about order or stop {0}")]
 	BookCorrupt(OrderId),
 	/// A balance change the state cannot take, such as funds that would bring what the
 	/// matcher holds of an asset above `u128::MAX`.
@@ -177,6 +178,18 @@ pub enum MatcherError {
 		/// The sender's seq of the refused message.
 		got: Seq,
 	},
+	/// `Place` or `PlaceStop` with the nonce of an order or a stop of the account that is still
+	/// open. A ledger lets each nonce through once.
+	#[error("{account:?} already has an order or a stop open with nonce {nonce}")]
+	NonceInUse {
+		/// The account.
+		account: AccountId,
+		/// The nonce.
+		nonce: u64,
+	},
+	/// `Unfrozen` while the exchange is not frozen.
+	#[error("a new epoch needs the exchange to be frozen")]
+	NotFrozen,
 }
 
 /// The books, the stops, and the funds of both. Every collection is ordered, so the SCALE encoding,
@@ -289,7 +302,7 @@ impl Matcher {
 			MatcherInput::ModeChanged { mode } => self.mode_changed(*mode),
 			MatcherInput::FeeAccountSet { account } => self.fee_account = Some(*account),
 			MatcherInput::RunTriggeredStop => return self.run_triggered_stop(record.seq),
-			MatcherInput::Unfrozen { .. } => self.unfrozen(),
+			MatcherInput::Unfrozen { .. } => self.unfrozen()?,
 			MatcherInput::Advance => {}
 		}
 		Ok(Vec::new())
@@ -312,6 +325,7 @@ impl Matcher {
 		}
 		let outputs = match message {
 			Message::Place { order, funds } => {
+				self.check_nonce(order.account, order.nonce)?;
 				self.pool.attach(&order.account, *funds)?;
 				self.legs.opened(order.account, order.market)?;
 				self.place_order(seq, order, *funds)?
@@ -320,6 +334,7 @@ impl Matcher {
 			Message::Cancel { cancel } => self.cancel(cancel)?,
 			Message::CancelAll { cancel } => self.cancel_all(cancel)?,
 			Message::PlaceStop { stop, funds } => {
+				self.check_nonce(stop.account, stop.nonce)?;
 				self.pool.attach(&stop.account, *funds)?;
 				self.legs.opened(stop.account, stop.market)?;
 				self.place_stop(seq, stop)?
@@ -333,6 +348,15 @@ impl Matcher {
 		};
 		self.applied.insert(source.from, source.seq);
 		Ok(outputs)
+	}
+
+	/// Refuses the nonce of an order or a stop that is still open. The nonce index has room for
+	/// one, so the older could no longer be found by its nonce.
+	fn check_nonce(&self, account: AccountId, nonce: u64) -> Result<(), MatcherError> {
+		if self.by_nonce.contains_key(&(account, nonce)) {
+			return Err(MatcherError::NonceInUse { account, nonce });
+		}
+		Ok(())
 	}
 
 	/// Keccak-256 of the SCALE-encoded state. Equal states have equal hashes.

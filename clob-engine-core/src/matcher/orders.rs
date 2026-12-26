@@ -62,7 +62,20 @@ impl Matcher {
 			return Err(MatcherError::BookCorrupt(id));
 		}
 		self.unindex_open(order.account, order.market, id)?;
-		self.by_nonce.remove(&(order.account, order.nonce));
+		self.unindex_nonce(order.account, order.nonce, id)?;
 		Ok(order)
+	}
+
+	/// Takes the order or stop `id` out of the nonce index.
+	pub(super) fn unindex_nonce(
+		&mut self,
+		account: AccountId,
+		nonce: u64,
+		id: OrderId,
+	) -> Result<(), MatcherError> {
+		if self.by_nonce.remove(&(account, nonce)) != Some(id) {
+			return Err(MatcherError::BookCorrupt(id));
+		}
+		Ok(())
 	}
 }

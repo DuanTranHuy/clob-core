@@ -36,6 +36,9 @@ pub fn encode_ledger_snapshot(ledger: &Ledger) -> Vec<u8> {
 /// Decodes and checks a snapshot that must hold the state after record `seq`. Pass the
 /// configuration the journal is written with: a snapshot cannot tell if it is wrong. The error
 /// names the first check that failed.
+///
+/// The checksum and the hash find damage, not forgery: whoever writes the bytes can write both to
+/// match. Take the bytes from a source you trust, or compare the state hash with one you trust.
 pub fn decode_ledger_snapshot(
 	bytes: &[u8],
 	seq: Seq,
@@ -77,6 +80,9 @@ pub fn encode_fused_snapshot(fused: &Fused) -> Result<Vec<u8>, FusedError> {
 /// that they belong together. Pass the configuration the journal is written with, as to
 /// [`Fused::new`]: a snapshot cannot tell if it is wrong. The error names the first check that
 /// failed, and which half failed it.
+///
+/// The checksums and the hashes find damage, not forgery: whoever writes the bytes can write them
+/// to match. Take the bytes from a source you trust, or compare the state hash with one you trust.
 pub fn decode_fused_snapshot(
 	bytes: &[u8],
 	seq: Seq,
