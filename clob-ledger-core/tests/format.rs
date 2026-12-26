@@ -214,6 +214,7 @@ fn ledger_config() -> LedgerConfig {
 		id: 3,
 		routes: Routes::by_market(BTreeMap::from([(1, 2)]), 1),
 		withdraw_blocks: 2,
+		withdraw_answers: 64,
 	}
 }
 

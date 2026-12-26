@@ -4,7 +4,8 @@
 //! more cancel orders, one group at a time. It is looked at again only when the group asked last
 //! answers (`Released`): then it is paid if there is enough or no group is left to ask, and
 //! otherwise the next group is asked. After `LedgerConfig::withdraw_blocks` chain blocks it is
-//! paid what is free. A deposit or a failed payout does not answer it early.
+//! paid what is free, at most `LedgerConfig::withdraw_answers` requests per `ChainBlock` record. A
+//! deposit or a failed payout does not answer it early.
 
 use super::{Ledger, LedgerError, Outbound, Step};
 use clob_engine_core::{AccountId, GroupId, Message, Output};
@@ -117,19 +118,22 @@ impl Ledger {
 		Ok(step)
 	}
 
-	/// Chain block `number` was finalized: answers every request that waited its
-	/// `withdraw_blocks`, in ascending id. A wait whose end does not fit a block number never
-	/// ends here, since no block gets there.
+	/// Chain block `number` was finalized: answers the requests that waited their
+	/// `withdraw_blocks`, in ascending id and at most `withdraw_answers` of them. The others wait
+	/// for the next marker. A wait whose end does not fit a block number never ends here, since
+	/// no block gets there.
 	pub(super) fn end_waits(&mut self, number: u32) -> Result<Step, LedgerError> {
 		let blocks = self.config.withdraw_blocks;
 		let ended = |request: &Waiting| {
 			let end = request.block.checked_add(blocks);
 			end.is_some_and(|end| number >= end)
 		};
+		let most = usize::try_from(self.config.withdraw_answers).unwrap_or(usize::MAX);
 		let requests: Vec<_> = self
 			.waiting
 			.iter()
 			.filter(|(_, request)| ended(request))
+			.take(most)
 			.map(|(id, request)| (*id, *request))
 			.collect();
 		let mut step = Step::default();

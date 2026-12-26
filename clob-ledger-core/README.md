@@ -10,7 +10,8 @@ and revocations, orders, stops, amends, cancels, what a matcher returns, and eve
 A withdrawal that the free balance does not cover makes the ledger ask the matchers to cancel
 orders, one matcher group at a time. The ledger looks at the request again only when the group it
 asked answers, and pays it if there is enough or no group is left to ask. After
-`LedgerConfig::withdraw_blocks` chain blocks it pays what is free. A deposit or a failed payout does
+`LedgerConfig::withdraw_blocks` chain blocks it pays what is free, at most
+`LedgerConfig::withdraw_answers` requests per `ChainBlock` record. A deposit or a failed payout does
 not answer a waiting request early. In `Fused` the answer is always in the record of the request.
 
 While the exchange is frozen nothing trades. `EmergencyWithdrawn` zeroes a free balance.

@@ -36,6 +36,11 @@ pub struct LedgerConfig {
 	pub routes: Routes,
 	/// How many chain blocks a withdraw request waits for money that orders hold.
 	pub withdraw_blocks: u32,
+	/// The most requests that one `ChainBlock` record answers because they waited that long. The
+	/// rest follow with later ones. A record cannot be split between settlement batches, so this
+	/// must not be above the chain's limit of withdraw answers per batch; at 0, no wait would
+	/// ever end.
+	pub withdraw_answers: u32,
 }
 
 impl Default for LedgerConfig {
@@ -44,6 +49,7 @@ impl Default for LedgerConfig {
 			id: 0,
 			routes: Routes::single(1),
 			withdraw_blocks: 20,
+			withdraw_answers: 64,
 		}
 	}
 }

@@ -82,6 +82,8 @@ impl Fused {
 			id: LEDGER_GROUP,
 			routes: Routes::single(MATCHER_GROUP),
 			withdraw_blocks,
+			// Nothing waits between the records of a fused exchange.
+			..LedgerConfig::default()
 		}
 	}
 

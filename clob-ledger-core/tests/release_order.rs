@@ -36,7 +36,7 @@ impl Exchange {
 			ledger: Ledger::default().with_config(LedgerConfig {
 				id: LEDGER,
 				routes: Routes::by_market(map, u32::MAX),
-				withdraw_blocks: 20,
+				..LedgerConfig::default()
 			}),
 			matchers: GROUPS.map(|group| (group, Matcher::default())).into(),
 			in_transit: VecDeque::new(),

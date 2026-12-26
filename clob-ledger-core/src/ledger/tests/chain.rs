@@ -50,10 +50,12 @@ fn config_defaults_and_is_not_state() {
 	assert_eq!(default.id, 0);
 	assert_eq!(default.routes, Routes::single(1));
 	assert_eq!(default.withdraw_blocks, 20);
+	assert_eq!(default.withdraw_answers, 64);
 	let config = LedgerConfig {
 		id: 7,
 		routes: Routes::single(8),
 		withdraw_blocks: 9,
+		withdraw_answers: 5,
 	};
 	let ledger = Ledger::default().with_config(config.clone());
 	assert_eq!(ledger.config, config);

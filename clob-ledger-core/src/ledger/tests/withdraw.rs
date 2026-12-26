@@ -3,7 +3,9 @@
 
 use super::{chain::marker, *};
 use crate::{LedgerConfig, Outbound, Payout, Returns, Routes, Waiting};
-use clob_engine_core::{BalanceError, EngineMode, GroupId, Message, Output};
+use clob_engine_core::{
+	BalanceError, BatchBuilder, BatchLimits, EngineMode, GroupId, Message, Output,
+};
 use clob_primitives::WithdrawId;
 use std::collections::BTreeMap;
 
@@ -272,6 +274,66 @@ fn requests_that_end_with_one_block_are_answered_in_ascending_id() {
 	let mut expected = paid(3, 160, 100);
 	expected.outputs.extend(paid(9, 150, 0).outputs);
 	assert_eq!(h.apply(marker(21, 0)), expected);
+}
+
+/// A record cannot be split between batches, so it may not answer more than one batch carries,
+/// however many requests end with it. The rest follow with the next markers.
+#[test]
+fn one_block_answers_only_so_many_requests() {
+	const REQUESTS: u64 = 260;
+	let mut h = Harness::listed();
+	for n in 1..=65 {
+		h.deposit(acct(n), QUOTE, 501);
+		h.place(limit(acct(n), Side::Buy, 50, 1, 1));
+	}
+	// The group never answers. The accounts take turns, so the ids are not in account order.
+	for id in 0..REQUESTS {
+		h.apply(Input::WithdrawRequested {
+			id,
+			who: acct((id % 65) as u8 + 1),
+			asset: QUOTE,
+			amount: 501,
+		});
+	}
+	assert_eq!(h.ledger.waiting.len(), REQUESTS as usize);
+	let limits = BatchLimits {
+		max_deltas: 10_000,
+		max_withdrawals: 64,
+	};
+	let mut answered = Vec::new();
+	let mut per_block = Vec::new();
+	for number in 20..26 {
+		let step = h.apply(marker(number, 0));
+		assert_eq!(step.messages, []);
+		let mut builder = BatchBuilder::new(0, 0, h.seq - 1);
+		assert_eq!(builder.observe_leaf(h.seq, [0; 32], &step.outputs), Ok(()));
+		assert!(builder.build(limits).is_ok(), "block {number}");
+		per_block.push(step.outputs.len());
+		answered.extend(step.outputs.iter().map(|output| match output {
+			Output::WithdrawAnswered { id, .. } => *id,
+			other => panic!("{other:?}"),
+		}));
+	}
+	assert_eq!(per_block, [64, 64, 64, 64, 4, 0]);
+	assert!(answered.into_iter().eq(0..REQUESTS));
+	assert!(h.ledger.waiting.is_empty());
+}
+
+#[test]
+fn the_answers_per_block_are_configured() {
+	let mut h = two_groups();
+	let config = LedgerConfig {
+		withdraw_answers: 1,
+		..h.ledger.config.clone()
+	};
+	h.ledger = h.ledger.with_config(config);
+	for id in [9, 3] {
+		h.apply(request(id, 150));
+	}
+	assert_eq!(h.apply(marker(20, 0)), paid(3, 150, 100));
+	// The other still waits, and its group may still answer it.
+	assert!(h.ledger.waiting(9).is_some());
+	assert_eq!(h.apply(marker(21, 0)), paid(9, 150, 0));
 }
 
 /// A wait that would end after the last block number does not end early.
