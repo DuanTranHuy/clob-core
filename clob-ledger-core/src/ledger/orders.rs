@@ -13,21 +13,13 @@ use clob_engine_core::{
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use std::collections::BTreeSet;
 
-/// A step that only answers.
-fn answer(output: Output) -> Step {
-	Step {
-		outputs: vec![output],
-		messages: Vec::new(),
-	}
-}
-
 /// The answer to an order or a stop that is refused here.
-fn order_rejected(account: AccountId, nonce: u64, reason: RejectReason) -> Step {
-	answer(Output::OrderRejected {
+fn order_rejected(account: AccountId, nonce: u64, reason: RejectReason) -> Output {
+	Output::OrderRejected {
 		account,
 		nonce,
 		reason,
-	})
+	}
 }
 
 /// The `(base, quote)` to attach to `amend`: of each asset what the amended order would lock if
@@ -104,12 +96,15 @@ impl Ledger {
 		&mut self,
 		now: Timestamp,
 		order: &PlaceOrder,
-	) -> Result<Step, LedgerError> {
+		step: &mut Step,
+	) -> Result<(), LedgerError> {
 		let signed = self
 			.check_signer(&order.account, &order.signer, now)
 			.and_then(|()| self.check_nonce(&order.account, &order.signer, order.nonce, now));
 		if let Err(reason) = signed {
-			return Ok(order_rejected(order.account, order.nonce, reason));
+			let rejected = order_rejected(order.account, order.nonce, reason);
+			step.outputs.push(rejected);
+			return Ok(());
 		}
 		match self.funds_for(now, order) {
 			Ok(funds) => {
@@ -117,13 +112,17 @@ impl Ledger {
 					order: *order,
 					funds,
 				};
-				self.open_leg(order.account, order.market, order.nonce, funds, message)
+				let sent =
+					self.open_leg(order.account, order.market, order.nonce, funds, message)?;
+				step.messages.push(sent);
 			}
 			Err(reason) => {
 				self.spend_nonce(&order.account, order.nonce);
-				Ok(order_rejected(order.account, order.nonce, reason))
+				let rejected = order_rejected(order.account, order.nonce, reason);
+				step.outputs.push(rejected);
 			}
 		}
+		Ok(())
 	}
 
 	/// Debits what `stop` locks, counts an open leg, and sends the stop with its funds to the
@@ -136,27 +135,33 @@ impl Ledger {
 		&mut self,
 		now: Timestamp,
 		stop: &PlaceStop,
-	) -> Result<Step, LedgerError> {
+		step: &mut Step,
+	) -> Result<(), LedgerError> {
 		let signed = self
 			.check_signer(&stop.account, &stop.signer, now)
 			.and_then(|()| self.check_nonce(&stop.account, &stop.signer, stop.nonce, now));
 		if let Err(reason) = signed {
-			return Ok(order_rejected(stop.account, stop.nonce, reason));
+			let rejected = order_rejected(stop.account, stop.nonce, reason);
+			step.outputs.push(rejected);
+			return Ok(());
 		}
 		match self.funds_for_stop(now, stop) {
 			Ok(funds) => {
 				let message = Message::PlaceStop { stop: *stop, funds };
-				self.open_leg(stop.account, stop.market, stop.nonce, funds, message)
+				let sent = self.open_leg(stop.account, stop.market, stop.nonce, funds, message)?;
+				step.messages.push(sent);
 			}
 			Err(reason) => {
 				self.spend_nonce(&stop.account, stop.nonce);
-				Ok(order_rejected(stop.account, stop.nonce, reason))
+				let rejected = order_rejected(stop.account, stop.nonce, reason);
+				step.outputs.push(rejected);
 			}
 		}
+		Ok(())
 	}
 
-	/// Debits `funds`, spends the nonce, counts an open leg, and sends `message` to the market's
-	/// group.
+	/// Debits `funds`, spends the nonce, counts an open leg, and addresses `message` to the
+	/// market's group.
 	fn open_leg(
 		&mut self,
 		account: AccountId,
@@ -164,7 +169,7 @@ impl Ledger {
 		nonce: u64,
 		funds: Funds,
 		message: Message,
-	) -> Result<Step, LedgerError> {
+	) -> Result<Outbound, LedgerError> {
 		// Whatever can fail runs before the first change.
 		let legs = self
 			.open_legs(&account, market)
@@ -173,12 +178,9 @@ impl Ledger {
 		self.available.debit(&account, funds.asset, funds.amount)?;
 		self.spend_nonce(&account, nonce);
 		self.open_legs.insert((account, market), legs);
-		Ok(Step {
-			outputs: Vec::new(),
-			messages: vec![Outbound {
-				to: self.config.routes.group_of(market),
-				message,
-			}],
+		Ok(Outbound {
+			to: self.config.routes.group_of(market),
+			message,
 		})
 	}
 
@@ -186,27 +188,32 @@ impl Ledger {
 	/// matcher finds the order, makes the other checks, and returns what is not used. The order
 	/// keeps its leg, so no other is opened. The signer check and the nonce work as in
 	/// `place_order`.
-	pub(super) fn amend(&mut self, now: Timestamp, amend: &Amend) -> Result<Step, LedgerError> {
-		let rejected = |reason| {
-			Ok(answer(Output::AmendRejected {
-				account: amend.account,
-				market: amend.market,
-				order_nonce: amend.order_nonce,
-				nonce: amend.nonce,
-				reason,
-			}))
+	pub(super) fn amend(
+		&mut self,
+		now: Timestamp,
+		amend: &Amend,
+		step: &mut Step,
+	) -> Result<(), LedgerError> {
+		let rejected = |reason| Output::AmendRejected {
+			account: amend.account,
+			market: amend.market,
+			order_nonce: amend.order_nonce,
+			nonce: amend.nonce,
+			reason,
 		};
 		let signed = self
 			.check_signer(&amend.account, &amend.signer, now)
 			.and_then(|()| self.check_nonce(&amend.account, &amend.signer, amend.nonce, now));
 		if let Err(reason) = signed {
-			return rejected(reason);
+			step.outputs.push(rejected(reason));
+			return Ok(());
 		}
 		let config = match self.amendable(now, amend) {
 			Ok(config) => *config,
 			Err(reason) => {
 				self.spend_nonce(&amend.account, amend.nonce);
-				return rejected(reason);
+				step.outputs.push(rejected(reason));
+				return Ok(());
 			}
 		};
 		let free = |asset| self.available.get(&amend.account, asset);
@@ -216,17 +223,15 @@ impl Ledger {
 		self.available.debit(&amend.account, config.base, base)?;
 		self.available.debit(&amend.account, config.quote, quote)?;
 		self.spend_nonce(&amend.account, amend.nonce);
-		Ok(Step {
-			outputs: Vec::new(),
-			messages: vec![Outbound {
-				to: self.config.routes.group_of(amend.market),
-				message: Message::Amend {
-					amend: *amend,
-					base,
-					quote,
-				},
-			}],
-		})
+		step.messages.push(Outbound {
+			to: self.config.routes.group_of(amend.market),
+			message: Message::Amend {
+				amend: *amend,
+				base,
+				quote,
+			},
+		});
+		Ok(())
 	}
 
 	/// The market's rules if `amend` may go to the matcher. Without an open leg there is no
@@ -305,35 +310,29 @@ impl Ledger {
 	/// Sends the cancel to the market's group if the account has an open leg there. Without one
 	/// there is nothing to cancel, so the ledger answers. Allowed in every mode, and it has no
 	/// nonce. The leg stays open until the matcher reports it finished.
-	pub(super) fn cancel_order(&self, now: Timestamp, cancel: &CancelOrder) -> Step {
-		let rejected = |reason| {
-			answer(Output::CancelRejected {
+	pub(super) fn cancel_order(&self, now: Timestamp, cancel: &CancelOrder, step: &mut Step) {
+		let refused = self.signer_rejection(&cancel.account, &cancel.signer, now);
+		if refused.is_some() || self.open_legs(&cancel.account, cancel.market) == 0 {
+			step.outputs.push(Output::CancelRejected {
 				account: cancel.account,
 				target: cancel.target,
-				reason,
-			})
-		};
-		if let Some(reason) = self.signer_rejection(&cancel.account, &cancel.signer, now) {
-			return rejected(Some(reason));
+				reason: refused,
+			});
+			return;
 		}
-		if self.open_legs(&cancel.account, cancel.market) == 0 {
-			return rejected(None);
-		}
-		Step {
-			outputs: Vec::new(),
-			messages: vec![Outbound {
-				to: self.config.routes.group_of(cancel.market),
-				message: Message::Cancel { cancel: *cancel },
-			}],
-		}
+		step.messages.push(Outbound {
+			to: self.config.routes.group_of(cancel.market),
+			message: Message::Cancel { cancel: *cancel },
+		});
 	}
 
 	/// Spends the nonce and sends the cancel to every group with an open leg in scope, in
 	/// ascending group id. With no such leg the ledger answers `CancelledAll` with `count = 0`.
 	/// Allowed in every mode, like `cancel_order`.
-	pub(super) fn cancel_all(&mut self, now: Timestamp, cancel: &CancelAll) -> Step {
+	pub(super) fn cancel_all(&mut self, now: Timestamp, cancel: &CancelAll, step: &mut Step) {
 		if let Some(rejected) = self.cancel_all_rejection(now, cancel) {
-			return answer(rejected);
+			step.outputs.push(rejected);
+			return;
 		}
 		self.spend_nonce(&cancel.account, cancel.nonce);
 		let groups: BTreeSet<_> = self
@@ -344,21 +343,15 @@ impl Ledger {
 			.map(|market| self.config.routes.group_of(market))
 			.collect();
 		if groups.is_empty() {
-			return answer(Output::CancelledAll {
+			step.outputs.push(Output::CancelledAll {
 				account: cancel.account,
 				market: cancel.market,
 				count: 0,
 			});
 		}
-		Step {
-			outputs: Vec::new(),
-			messages: groups
-				.into_iter()
-				.map(|to| Outbound {
-					to,
-					message: Message::CancelAll { cancel: *cancel },
-				})
-				.collect(),
-		}
+		step.messages.extend(groups.into_iter().map(|to| Outbound {
+			to,
+			message: Message::CancelAll { cancel: *cancel },
+		}));
 	}
 }

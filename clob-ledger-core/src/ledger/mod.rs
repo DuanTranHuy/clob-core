@@ -256,6 +256,16 @@ impl Ledger {
 	/// Applies one record. `record.seq` must be `last_seq() + 1` (so the first record is 1)
 	/// and timestamps must not go backwards. An error leaves the ledger as it was.
 	pub fn apply(&mut self, record: &Record) -> Result<Step, LedgerError> {
+		self.apply_with(record, Vec::new())
+	}
+
+	/// `apply` with an empty buffer for the messages. A caller that hands the one of the last
+	/// step back spares an allocation per record.
+	pub(crate) fn apply_with(
+		&mut self,
+		record: &Record,
+		messages: Vec<Outbound>,
+	) -> Result<Step, LedgerError> {
 		let expected = self.last_seq.checked_add(1).ok_or(LedgerError::Overflow)?;
 		if record.seq != expected {
 			return Err(LedgerError::SeqGap {
@@ -270,7 +280,7 @@ impl Ledger {
 			});
 		}
 		let chain = self.next_cursor(&record.input)?;
-		let step = self.dispatch(record)?;
+		let step = self.dispatch(record, messages)?;
 		self.chain = chain;
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
@@ -278,8 +288,11 @@ impl Ledger {
 	}
 
 	/// Runs the input's handler. A handler that fails must not have changed anything.
-	fn dispatch(&mut self, record: &Record) -> Result<Step, LedgerError> {
-		let mut step = Step::default();
+	fn dispatch(&mut self, record: &Record, messages: Vec<Outbound>) -> Result<Step, LedgerError> {
+		let mut step = Step {
+			outputs: Vec::new(),
+			messages,
+		};
 		match &record.input {
 			Input::MarketCreated {
 				id,
@@ -307,11 +320,11 @@ impl Ledger {
 			Input::RevokeAgent(revoke) => {
 				step.outputs = self.revoke_agent(record.timestamp, revoke);
 			}
-			Input::PlaceOrder(order) => step = self.place_order(record.timestamp, order)?,
-			Input::PlaceStop(stop) => step = self.place_stop(record.timestamp, stop)?,
-			Input::Amend(amend) => step = self.amend(record.timestamp, amend)?,
-			Input::CancelOrder(cancel) => step = self.cancel_order(record.timestamp, cancel),
-			Input::CancelAll(cancel) => step = self.cancel_all(record.timestamp, cancel),
+			Input::PlaceOrder(order) => self.place_order(record.timestamp, order, &mut step)?,
+			Input::PlaceStop(stop) => self.place_stop(record.timestamp, stop, &mut step)?,
+			Input::Amend(amend) => self.amend(record.timestamp, amend, &mut step)?,
+			Input::CancelOrder(cancel) => self.cancel_order(record.timestamp, cancel, &mut step),
+			Input::CancelAll(cancel) => self.cancel_all(record.timestamp, cancel, &mut step),
 			Input::WithdrawRequested {
 				id,
 				who,

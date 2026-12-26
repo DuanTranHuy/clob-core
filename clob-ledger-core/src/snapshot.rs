@@ -60,6 +60,11 @@ pub fn decode_ledger_snapshot(
 /// Encodes a snapshot of `fused` after its last record. The arguments of [`Fused::new`] are
 /// configuration and not in it. Fails with [`FusedError::Poisoned`] if a record left the halves
 /// apart.
+///
+/// It does not check the state. One that holds more than `u128::MAX` of an asset in total, which
+/// breaks the supply rule of [`Matcher`](clob_engine_core::Matcher), is encoded, but
+/// [`decode_fused_snapshot`] refuses the bytes. So do not prune a journal because a snapshot was
+/// written: decode it first.
 pub fn encode_fused_snapshot(fused: &Fused) -> Result<Vec<u8>, FusedError> {
 	fused.check_whole()?;
 	let ledger = encode_ledger_snapshot(fused.ledger());

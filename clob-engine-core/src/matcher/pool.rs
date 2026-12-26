@@ -179,13 +179,18 @@ impl Pool {
 		&self.accrued
 	}
 
-	/// Sends away everything available, as one credit per `(account, asset)` in that order.
-	/// It takes exactly what is there, so an error shows a bug.
-	pub(super) fn sweep(&mut self) -> Result<Vec<Return>, BalanceError> {
-		let mut credits = Vec::new();
+	/// Sends away everything available, as one credit per `(account, asset)` in that order, at
+	/// the end of `returns`. The first one makes room for all of them and `later` more. It takes
+	/// exactly what is there, so an error shows a bug.
+	pub(super) fn sweep(
+		&mut self,
+		returns: &mut Vec<Return>,
+		later: usize,
+	) -> Result<(), BalanceError> {
 		let mut touched = std::mem::take(&mut self.touched);
 		touched.sort_unstable();
 		touched.dedup();
+		let room = touched.len().saturating_add(later);
 		for (account, asset) in touched.drain(..) {
 			let amount = self.available(&account, asset);
 			if amount == 0 {
@@ -193,14 +198,17 @@ impl Pool {
 			}
 			self.debit(&account, asset, amount)?;
 			self.lower_total(asset, amount)?;
-			credits.push(Return::Credit {
+			if returns.is_empty() {
+				returns.reserve(room);
+			}
+			returns.push(Return::Credit {
 				account,
 				asset,
 				amount,
 			});
 		}
 		self.touched = touched;
-		Ok(credits)
+		Ok(())
 	}
 
 	/// Takes what left the pool off its total. Fails if the total is below that part of it,
@@ -290,6 +298,7 @@ mod tests {
 		let mut pool = Pool::default();
 		pool.attach(&account, Funds { asset, amount: 5 }).unwrap();
 		pool.totals.insert(asset, 4);
-		assert_eq!(pool.sweep(), Err(BalanceError::InsufficientAvailable));
+		let swept = pool.sweep(&mut Vec::new(), 0);
+		assert_eq!(swept, Err(BalanceError::InsufficientAvailable));
 	}
 }

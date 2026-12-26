@@ -96,10 +96,14 @@ impl LegTally {
 		self.moves.clear();
 	}
 
+	/// The most entries `take_closed` can add.
+	pub(super) fn len(&self) -> usize {
+		self.moves.len()
+	}
+
 	/// Empties the tally into one `Closed` per `(account, market)` with a finished leg, in
-	/// that order.
-	pub(super) fn take_closed(&mut self) -> Result<Vec<Return>, MatcherError> {
-		let mut closed = Vec::new();
+	/// that order, at the end of `returns`.
+	pub(super) fn take_closed(&mut self, returns: &mut Vec<Return>) -> Result<(), MatcherError> {
 		self.moves.sort_unstable_by_key(|(key, _)| *key);
 		for entries in self.moves.chunk_by(|(a, _), (b, _)| a == b) {
 			let [((account, market), _), ..] = *entries else {
@@ -111,7 +115,7 @@ impl LegTally {
 				.and_then(Moves::closed)
 				.ok_or(MatcherError::Overflow)?;
 			if legs > 0 {
-				closed.push(Return::Closed {
+				returns.push(Return::Closed {
 					account,
 					market,
 					legs,
@@ -119,6 +123,6 @@ impl LegTally {
 			}
 		}
 		self.moves.clear();
-		Ok(closed)
+		Ok(())
 	}
 }

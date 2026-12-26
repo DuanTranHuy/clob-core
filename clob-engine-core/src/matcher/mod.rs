@@ -303,8 +303,11 @@ impl Matcher {
 		let outputs = self.dispatch(record)?;
 		self.trigger_stops(&outputs);
 		self.release_due_fees(record.timestamp)?;
-		let mut returns = self.pool.sweep()?;
-		returns.extend(self.legs.take_closed()?);
+		let mut returns = Vec::new();
+		// Room for the closed legs and a `Released` after the credits.
+		let later = self.legs.len().saturating_add(1);
+		self.pool.sweep(&mut returns, later)?;
+		self.legs.take_closed(&mut returns)?;
 		if let MatcherInput::Message {
 			message: Message::ReleaseFor { withdraw_id, .. },
 			..

@@ -8,7 +8,7 @@ use clob_engine_core::{
 	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, Funds, GroupId, Market,
 	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION,
 };
-use scale_codec::{Decode, Encode};
+use scale_codec::{Decode, Encode, Output as Sink};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `fused` after a snapshot, with the configuration every harness has.
@@ -225,6 +225,15 @@ fn crc32(bytes: &[u8]) -> u32 {
 	})
 }
 
+/// State bytes that go into a frame as they are.
+struct Raw(Vec<u8>);
+
+impl Encode for Raw {
+	fn encode_to<T: Sink + ?Sized>(&self, dest: &mut T) {
+		dest.write(&self.0);
+	}
+}
+
 /// Every error that either half can have says which one it was.
 #[test]
 fn an_error_of_either_half_names_the_half() {
@@ -239,8 +248,9 @@ fn an_error_of_either_half_names_the_half() {
 	let matcher = encode_matcher_snapshot(h.fused.matcher());
 	assert_eq!(decode(&join(&ledger, &matcher), seq), Ok(h.fused.clone()));
 
-	/// What can be wrong with a frame, whatever is in it.
-	fn faults(good: &[u8], seq: Seq) -> Vec<(Vec<u8>, &'static str)> {
+	/// What can be wrong with a frame, whatever is in it, and with a state that lists one market,
+	/// encoded as `market` with its id.
+	fn faults(good: &[u8], seq: Seq, market: &[u8]) -> Vec<(Vec<u8>, &'static str)> {
 		let magic = good[..8].try_into().expect("eight bytes");
 		let version = good[8].into();
 		let changed = |at: usize| {
@@ -252,6 +262,27 @@ fn an_error_of_either_half_names_the_half() {
 		let mut rehashed = changed(24);
 		let crc = crc32(&rehashed[16..]).to_le_bytes();
 		rehashed[12..16].copy_from_slice(&crc);
+		// These frames are good, and only the state in them is not.
+		let state = &good[56..];
+		let framed = |state: Vec<u8>| frame::encode(magic, version, seq, &Raw(state));
+		assert_eq!(framed(state.to_vec()), good);
+		let at = state
+			.windows(market.len())
+			.position(|bytes| bytes == market)
+			.expect("the market");
+		let (before, listed) = state.split_at(at);
+		let (length, before) = before.split_last().expect("the length");
+		assert_eq!(*length, 1 << 2, "one market");
+		let twice = [before, &[2 << 2], market, listed].concat();
+		let later = [&(seq + 1).to_le_bytes(), &state[8..]].concat();
+		let valid = config().encode();
+		let invalid = MarketConfig {
+			tick_size: 0,
+			..config()
+		};
+		let mut unruly = state.to_vec();
+		// The id comes before the rules.
+		unruly[at + 4..][..valid.len()].copy_from_slice(&invalid.encode());
 		vec![
 			(good[..55].to_vec(), "shorter"),
 			(changed(0), "magic"),
@@ -260,19 +291,24 @@ fn an_error_of_either_half_names_the_half() {
 			(rehashed, "hash"),
 			(frame::encode(magic, version, seq + 1, &()), "another seq"),
 			(frame::encode(magic, version, seq, &()), "decode"),
+			(framed(twice), "canonical encoding"),
+			(framed(later), "state is at another seq"),
+			(framed(unruly), "invalid config"),
 		]
 	}
-	for (bytes, what) in faults(&ledger, seq) {
+	let market = (0u32, config()).encode();
+	for (bytes, what) in faults(&ledger, seq, &market) {
 		let error = decode(&join(&bytes, &matcher), seq).expect_err(what);
 		assert!(
-			error.contains("the ledger's") && error.contains(what),
+			error.contains("the ledger") && error.contains(what),
 			"{error}"
 		);
 	}
-	for (bytes, what) in faults(&matcher, seq) {
+	let market = (0u32, h.fused.matcher().market(0).expect("listed")).encode();
+	for (bytes, what) in faults(&matcher, seq, &market) {
 		let error = decode(&join(&ledger, &bytes), seq).expect_err(what);
 		assert!(
-			error.contains("the matcher's") && error.contains(what),
+			error.contains("the matcher") && error.contains(what),
 			"{error}"
 		);
 	}

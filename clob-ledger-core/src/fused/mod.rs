@@ -8,7 +8,7 @@ mod tests;
 
 pub use batches::observe;
 
-use crate::{Input, Ledger, LedgerConfig, LedgerError, Outbound, Record, Returns, Routes, Step};
+use crate::{Input, Ledger, LedgerConfig, LedgerError, Outbound, Record, Routes, Step};
 use clob_engine_core::{
 	hash::keccak256, AccountId, CancelAll, CancelOrder, FeeInterval, FillCap, GroupId, Matcher,
 	MatcherError, MatcherInput, MatcherRecord, Message, OrderId, Output, Source, Stop, Timestamp,
@@ -61,6 +61,9 @@ pub struct Fused {
 	/// The record that left the halves apart, if one did. Never stored: such a value has no
 	/// snapshot.
 	poisoned: Option<Seq>,
+	/// Where the ledger puts its message. A buffer, not state: empty between records, and it only
+	/// keeps its capacity.
+	messages: Vec<Outbound>,
 }
 
 impl Fused {
@@ -73,6 +76,7 @@ impl Fused {
 				.with_fill_cap(fill_cap)
 				.with_fee_interval(fee_interval),
 			poisoned: None,
+			messages: Vec::new(),
 		}
 	}
 
@@ -93,6 +97,7 @@ impl Fused {
 			ledger,
 			matcher,
 			poisoned: None,
+			messages: Vec::new(),
 		})
 	}
 
@@ -107,7 +112,9 @@ impl Fused {
 		if matches!(record.input, Input::Returns(_)) {
 			return Err(FusedError::ReturnsInJournal(record.seq));
 		}
-		let step = self.ledger.apply(record)?;
+		// After an error the buffer is simply gone.
+		let messages = std::mem::take(&mut self.messages);
+		let step = self.ledger.apply_with(record, messages)?;
 		// The ledger is one record ahead now, until the matcher and its returns catch up.
 		self.finish(record, step)
 			.inspect_err(|_| self.poisoned = Some(record.seq))
@@ -118,7 +125,7 @@ impl Fused {
 		let seq = record.seq;
 		let Step {
 			mut outputs,
-			messages,
+			mut messages,
 		} = step;
 		let applied = self.matcher.apply(&MatcherRecord {
 			seq,
@@ -134,17 +141,18 @@ impl Fused {
 				None => forwarded(&record.input),
 			},
 		})?;
-		outputs.extend(applied.outputs);
-		let returns = Returns::from_run(MATCHER_GROUP, seq, seq, applied.returns)
+		messages.clear();
+		self.messages = messages;
+		append(&mut outputs, applied.outputs);
+		let step = self
+			.ledger
+			.receive_record(MATCHER_GROUP, seq, &applied.returns)
 			.map_err(FusedError::Returns)?;
-		if let Some(returns) = returns {
-			let step = self.ledger.receive(&returns).map_err(FusedError::Returns)?;
-			// A withdrawal asks one group at a time, and here there is no second one.
-			if !step.messages.is_empty() {
-				return Err(FusedError::Routing(seq));
-			}
-			outputs.extend(step.outputs);
+		// A withdrawal asks one group at a time, and here there is no second one.
+		if !step.messages.is_empty() {
+			return Err(FusedError::Routing(seq));
 		}
+		append(&mut outputs, step.outputs);
 		Ok(outputs)
 	}
 
@@ -260,6 +268,15 @@ impl Fused {
 	/// would spend its nonce and cancel. Like [`Fused::cancel_rejection`], it needs no record.
 	pub fn cancel_all_rejection(&self, now: Timestamp, cancel: &CancelAll) -> Option<Output> {
 		self.ledger.cancel_all_rejection(now, cancel)
+	}
+}
+
+/// Adds `more` at the end of `outputs`, and takes it over as it is if there is nothing yet.
+fn append(outputs: &mut Vec<Output>, more: Vec<Output>) {
+	if outputs.is_empty() {
+		*outputs = more;
+	} else {
+		outputs.extend(more);
 	}
 }
 

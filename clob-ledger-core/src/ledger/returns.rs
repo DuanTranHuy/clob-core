@@ -2,8 +2,8 @@
 
 use super::{Ledger, LedgerError, Step};
 use crate::Returns;
-use clob_engine_core::{BalanceError, GroupId, Return};
-use clob_primitives::Seq;
+use clob_engine_core::{AccountId, BalanceError, GroupId, Return};
+use clob_primitives::{MarketId, Seq};
 use std::collections::BTreeMap;
 
 impl Ledger {
@@ -16,17 +16,10 @@ impl Ledger {
 	/// Adds the credits to the free balances, takes the finished legs off the open ones, and
 	/// moves the group's watermark to `returns.last`. Then the released withdraw request, if it
 	/// still waits, is answered, or the next group is asked. `Input::Returns` does this too. It
-	/// takes no seq, so call it directly only for returns that belong to the record just applied,
-	/// as `Fused` does. An error leaves the ledger as it was.
+	/// takes no seq, so call it directly only for returns that belong to the record just applied.
+	/// An error leaves the ledger as it was.
 	pub(crate) fn receive(&mut self, returns: &Returns) -> Result<Step, LedgerError> {
-		let applied = self.applied(returns.from);
-		if returns.first <= applied {
-			return Err(LedgerError::StaleReturns {
-				from: returns.from,
-				applied,
-				first: returns.first,
-			});
-		}
+		self.check_newer(returns.from, returns.first)?;
 		// Such a run could take the watermark back.
 		if returns.last < returns.first {
 			return Err(LedgerError::InvalidRun {
@@ -62,15 +55,139 @@ impl Ledger {
 			self.available.set(&account, asset, balance);
 		}
 		for (key, open) in legs {
-			if open == 0 {
-				self.open_legs.remove(&key);
-			} else {
-				self.open_legs.insert(key, open);
-			}
+			self.set_open_legs(key, open);
 		}
 		self.applied.insert(returns.from, returns.last);
 		self.released(&returns.released)
 	}
+
+	/// Does what [`Returns::from_run`] and `receive` do with what group `from` returned for its
+	/// one record `seq`, and answers the same, errors included. `Fused` calls it for every
+	/// record. A matcher names each key once, so no entry depends on another, and each can be
+	/// checked where it lies. Entries in any other order take the long way.
+	pub(crate) fn receive_record(
+		&mut self,
+		from: GroupId,
+		seq: Seq,
+		returns: &[Return],
+	) -> Result<Step, LedgerError> {
+		if !is_in_order(returns) {
+			let run = Returns::from_run(from, seq, seq, returns.iter().copied())?;
+			return run.map_or_else(|| Ok(Step::default()), |run| self.receive(&run));
+		}
+		let Some(last) = returns.last() else {
+			return Ok(Step::default());
+		};
+		self.check_newer(from, seq)?;
+		// As in `receive`, nothing is written until every entry passes.
+		for item in returns {
+			match item {
+				Return::Credit {
+					account,
+					asset,
+					amount,
+				} => {
+					self.available.after_credit(account, *asset, *amount)?;
+				}
+				Return::Closed {
+					account,
+					market,
+					legs,
+				} => {
+					self.legs_after(account, *market, *legs)?;
+				}
+				Return::Released { .. } => {}
+			}
+		}
+		for item in returns {
+			match item {
+				Return::Credit {
+					account,
+					asset,
+					amount,
+				} => self.available.credit(account, *asset, *amount)?,
+				Return::Closed {
+					account,
+					market,
+					legs,
+				} => {
+					let open = self.legs_after(account, *market, *legs)?;
+					self.set_open_legs((*account, *market), open);
+				}
+				Return::Released { .. } => {}
+			}
+		}
+		self.applied.insert(from, seq);
+		match last {
+			Return::Released { withdraw_id } => self.released(&[*withdraw_id]),
+			_ => Ok(Step::default()),
+		}
+	}
+
+	/// Refuses returns of `from` that start at `first` if that record is applied already.
+	fn check_newer(&self, from: GroupId, first: Seq) -> Result<(), LedgerError> {
+		let applied = self.applied(from);
+		if first <= applied {
+			return Err(LedgerError::StaleReturns {
+				from,
+				applied,
+				first,
+			});
+		}
+		Ok(())
+	}
+
+	/// How many legs stay open in the ledger after `closed` of them close.
+	fn legs_after(
+		&self,
+		account: &AccountId,
+		market: MarketId,
+		closed: u32,
+	) -> Result<u32, LedgerError> {
+		let open = self.open_legs(account, market);
+		open.checked_sub(closed).ok_or(LedgerError::TooManyClosed {
+			account: *account,
+			market,
+			open,
+			closed,
+		})
+	}
+
+	/// Replaces the count of open legs. A zero is not stored.
+	fn set_open_legs(&mut self, key: (AccountId, MarketId), open: u32) {
+		if open == 0 {
+			self.open_legs.remove(&key);
+		} else {
+			self.open_legs.insert(key, open);
+		}
+	}
+}
+
+/// Whether these are in the order a matcher returns them for one record: credits, then closed
+/// legs, each with its keys strictly ascending, then at most one released request.
+pub(super) fn is_in_order(returns: &[Return]) -> bool {
+	returns.windows(2).all(|pair| match pair {
+		[Return::Credit {
+			account: a,
+			asset: x,
+			..
+		}, Return::Credit {
+			account: b,
+			asset: y,
+			..
+		}] => (a, x) < (b, y),
+		[Return::Closed {
+			account: a,
+			market: x,
+			..
+		}, Return::Closed {
+			account: b,
+			market: y,
+			..
+		}] => (a, x) < (b, y),
+		[Return::Credit { .. }, _] | [Return::Closed { .. }, Return::Released { .. }] => true,
+		_ => false,
+	})
 }
 
 impl Returns {
