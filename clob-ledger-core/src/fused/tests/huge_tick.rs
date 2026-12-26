@@ -35,7 +35,8 @@ pub(super) fn huge(tick_size: u128, band_bps: u16) -> Harness {
 /// Orders, stops, amends, and cancels in market 0, and the turn that runs a triggered stop.
 /// Cancels and amends name one of the last few nonces, so they often find something open.
 fn any_input(nonce: u64) -> impl Strategy<Value = Input> {
-	let ticks = || prop::sample::select(vec![1, 2, 49, 51, u64::MAX / 2, u64::MAX - 1, u64::MAX]);
+	let ticks =
+		|| prop::sample::select(vec![0, 1, 2, 49, 51, u64::MAX / 2, u64::MAX - 1, u64::MAX]);
 	let lots = prop::sample::select(vec![1, 1, 3, 3, 1_000, u64::MAX]);
 	let tif = prop::sample::select(vec![
 		TimeInForce::Gtc,

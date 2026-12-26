@@ -4,9 +4,14 @@ The account ledger of a spot exchange. It keeps each account's free balances and
 events of the chain that holds the money. Matching is the job of
 [`clob-engine-core`](../clob-engine-core).
 
-**Not released yet.** The name and the API may still change. For now it applies chain inputs
-without withdrawals, agent approvals and revocations, orders, stops, amends, cancels, and what a
-matcher returns; every other input is an error.
+**Not released yet.** The name and the API may still change. For now it applies agent approvals
+and revocations, orders, stops, amends, cancels, what a matcher returns, and the chain inputs
+except `EmergencyWithdrawn` and `Unfrozen`, which are errors.
+
+A withdrawal that the free balance does not cover makes the ledger ask the matchers to cancel
+orders, one matcher group at a time. It is answered with what is free once that is enough, once no
+group is left to ask, or after `LedgerConfig::withdraw_blocks` chain blocks. In `Fused` the answer
+is always in the record of the request.
 
 `Ledger` alone matches nothing. `Fused` joins it with the matcher in one process, on one journal.
 A trade that reaches the trigger of a waiting stop queues that stop. While `Fused::has_triggered`

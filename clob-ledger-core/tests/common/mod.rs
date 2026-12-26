@@ -1,6 +1,7 @@
 //! Helpers shared by the integration tests. Each test binary uses a different subset.
 #![allow(dead_code)]
 
+pub mod op;
 pub mod ops;
 pub mod oracle;
 pub mod world;

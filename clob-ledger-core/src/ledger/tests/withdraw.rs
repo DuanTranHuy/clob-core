@@ -1,0 +1,301 @@
+//! Withdrawals: when the ledger answers at once, which group it asks, and what ends the wait.
+//! `fused/tests/withdraw.rs` covers them with a matcher that cancels.
+
+use super::{chain::marker, *};
+use crate::{LedgerConfig, Outbound, Payout, Returns, Routes, Waiting};
+use clob_engine_core::{BalanceError, GroupId, Message, Output};
+use clob_primitives::WithdrawId;
+use std::collections::BTreeMap;
+
+/// The groups of markets 0 and 1. The later market has the lower group.
+const GROUPS: [GroupId; 2] = [3, 2];
+
+fn request(id: WithdrawId, amount: u128) -> Input {
+	Input::WithdrawRequested {
+		id,
+		who: acct(1),
+		asset: QUOTE,
+		amount,
+	}
+}
+
+fn paid(id: WithdrawId, requested: u128, paid: u128) -> Step {
+	Step {
+		outputs: vec![Output::WithdrawAnswered {
+			id,
+			account: acct(1),
+			asset: QUOTE,
+			requested,
+			paid,
+		}],
+		messages: vec![],
+	}
+}
+
+fn asks(to: GroupId, withdraw_id: WithdrawId, need: u128) -> Step {
+	Step {
+		outputs: vec![],
+		messages: vec![Outbound {
+			to,
+			message: Message::ReleaseFor {
+				withdraw_id,
+				account: acct(1),
+				asset: QUOTE,
+				need,
+			},
+		}],
+	}
+}
+
+/// Account 1 has 100 quote free and a buy that holds 500 in each of markets 0 and 1.
+fn two_groups() -> Harness {
+	let mut h = Harness::listed();
+	let map = BTreeMap::from([(0, GROUPS[0]), (1, GROUPS[1])]);
+	h.ledger = h.ledger.with_config(LedgerConfig {
+		routes: Routes::by_market(map, 9),
+		..LedgerConfig::default()
+	});
+	h.list(1);
+	h.deposit(acct(1), QUOTE, 1_100);
+	for market in [0, 1] {
+		let order = limit(acct(1), Side::Buy, 50, 1, u64::from(market));
+		h.place(PlaceOrder { market, ..order });
+	}
+	h
+}
+
+impl Harness {
+	/// Group `from` cancelled the account's order in `market`, if one is named, and says it is
+	/// done with these requests.
+	fn released(&mut self, from: GroupId, market: Option<MarketId>, ids: &[WithdrawId]) -> Step {
+		let seq = self.ledger.applied(from) + 1;
+		self.apply(Input::Returns(Returns {
+			from,
+			first: seq,
+			last: seq,
+			credits: market.map(|_| (acct(1), QUOTE, 500)).into_iter().collect(),
+			closed: market.map(|id| (acct(1), id, 1)).into_iter().collect(),
+			released: ids.to_vec(),
+		}))
+	}
+
+	fn free(&self) -> u128 {
+		self.ledger.available(&acct(1), QUOTE)
+	}
+}
+
+#[test]
+fn a_covered_request_is_paid_at_once() {
+	let mut h = two_groups();
+	assert_eq!(h.apply(request(1, 0)), paid(1, 0, 0));
+	assert_eq!(h.ledger.payout(1), None);
+	assert_eq!(h.apply(request(2, 100)), paid(2, 100, 100));
+	assert_eq!(h.free(), 0);
+	let payout = Payout {
+		who: acct(1),
+		asset: QUOTE,
+		amount: 100,
+	};
+	assert_eq!(h.ledger.payout(2), Some(&payout));
+	assert_eq!((h.ledger.waiting(1), h.ledger.waiting(2)), (None, None));
+}
+
+#[test]
+fn a_short_request_waits_and_asks_the_lowest_group_for_the_rest() {
+	let mut h = two_groups();
+	h.apply(marker(7, 1));
+	assert_eq!(h.apply(request(4, 101)), asks(2, 4, 1));
+	let waiting = Waiting {
+		who: acct(1),
+		asset: QUOTE,
+		amount: 101,
+		block: 7,
+		asked: 2,
+	};
+	assert_eq!(h.ledger.waiting(4), Some(&waiting));
+	assert_eq!(h.ledger.payout(4), None);
+	assert_eq!(h.free(), 100, "nothing is debited yet");
+}
+
+/// Only a market that trades the asset, on either side, can hold some of it.
+#[test]
+fn without_a_leg_that_may_hold_the_asset_the_answer_comes_at_once() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 100);
+	h.deposit(acct(1), BASE, 100);
+	// Someone else's order does not count.
+	h.deposit(acct(2), QUOTE, 500);
+	h.place(limit(acct(2), Side::Buy, 50, 1, 1));
+	assert_eq!(h.apply(request(1, 300)), paid(1, 300, 100));
+	assert_eq!(h.apply(request(2, 300)), paid(2, 300, 0));
+	assert_eq!(h.ledger.payout(2), None);
+	// The ledger knows no sides, so a sell counts for quote. Asset 9 is not in market 0.
+	h.place(limit(acct(1), Side::Sell, 50, 1, 1));
+	let other_asset = Input::WithdrawRequested {
+		id: 3,
+		who: acct(1),
+		asset: AssetKind::Asset(9),
+		amount: 5,
+	};
+	assert_eq!(h.apply(other_asset).messages, []);
+	assert_eq!(h.apply(request(4, 300)), asks(1, 4, 300));
+}
+
+#[test]
+fn an_answer_comes_once_there_is_enough_or_no_group_is_left() {
+	// One group frees enough.
+	let mut h = two_groups();
+	assert_eq!(h.apply(request(1, 600)), asks(2, 1, 500));
+	assert_eq!(h.released(2, Some(1), &[1]), paid(1, 600, 600));
+	assert_eq!(h.ledger.waiting(1), None);
+	assert_eq!(h.ledger.payout(1).map(|payout| payout.amount), Some(600));
+
+	// The next is asked for what is still missing, a deposit in between included.
+	let mut h = two_groups();
+	assert_eq!(h.apply(request(1, 900)), asks(2, 1, 800));
+	h.deposit(acct(1), QUOTE, 50);
+	assert_eq!(h.released(2, Some(1), &[1]), asks(3, 1, 250));
+	assert_eq!(h.ledger.waiting(1).map(|waiting| waiting.asked), Some(3));
+	assert_eq!(h.released(3, Some(0), &[1]), paid(1, 900, 900));
+	assert_eq!(h.free(), 250);
+
+	// All of them together do not have it.
+	let mut h = two_groups();
+	h.apply(request(1, 5_000));
+	assert_eq!(h.released(2, Some(1), &[1]), asks(3, 1, 4_400));
+	assert_eq!(h.released(3, Some(0), &[1]), paid(1, 5_000, 1_100));
+	assert_eq!(h.free(), 0);
+}
+
+/// The candidates come from the legs that are open by then.
+#[test]
+fn a_group_whose_legs_closed_is_not_asked() {
+	let mut h = two_groups();
+	h.apply(request(1, 5_000));
+	assert_eq!(h.released(3, Some(0), &[]), Step::default());
+	assert_eq!(h.released(2, Some(1), &[1]), paid(1, 5_000, 1_100));
+}
+
+/// A group is asked once, even if the account still has legs there.
+#[test]
+fn a_group_that_answered_is_not_asked_again() {
+	let mut h = two_groups();
+	h.apply(request(1, 5_000));
+	assert_eq!(h.released(2, None, &[1]), asks(3, 1, 4_900));
+	assert_eq!(h.released(3, None, &[1]), paid(1, 5_000, 100));
+	assert_eq!(h.ledger.open_legs(&acct(1), 0), 1);
+}
+
+#[test]
+fn requests_released_in_one_run_are_answered_in_its_order() {
+	let mut h = two_groups();
+	h.apply(request(1, 600));
+	h.apply(request(2, 550));
+	// 600 are free after the credit; the second gets them, and the first has to ask on.
+	let step = h.released(2, Some(1), &[2, 1]);
+	assert_eq!(step.outputs, paid(2, 550, 550).outputs);
+	assert_eq!(step.messages, asks(3, 1, 550).messages);
+}
+
+#[test]
+fn a_waiting_request_is_answered_after_withdraw_blocks() {
+	let mut h = two_groups();
+	// Before any marker a request counts from block 0.
+	h.apply(request(8, 5_000));
+	h.apply(marker(5, 2));
+	h.apply(request(7, 60));
+	h.apply(request(6, 70));
+	assert_eq!(h.ledger.waiting(8).map(|waiting| waiting.block), Some(0));
+	assert_eq!(h.ledger.waiting(6).map(|waiting| waiting.block), Some(5));
+	assert_eq!(h.apply(marker(19, 0)), Step::default());
+	assert_eq!(h.apply(marker(20, 0)), paid(8, 5_000, 40));
+	// 60 of the 100 went to request 7, which was covered at once.
+	assert_eq!(h.free(), 0);
+	assert_eq!(h.apply(marker(24, 0)), Step::default());
+	assert_eq!(h.apply(marker(30, 0)), paid(6, 70, 0));
+	assert_eq!((h.ledger.waiting(8), h.ledger.waiting(6)), (None, None));
+	assert_eq!(h.ledger.payout(6), None);
+}
+
+#[test]
+fn requests_that_end_with_one_block_are_answered_in_ascending_id() {
+	let mut h = two_groups();
+	h.apply(request(9, 150));
+	h.apply(request(3, 160));
+	let mut expected = paid(3, 160, 100);
+	expected.outputs.extend(paid(9, 150, 0).outputs);
+	assert_eq!(h.apply(marker(21, 0)), expected);
+}
+
+/// A wait that would end after the last block number does not end early.
+#[test]
+fn a_wait_past_the_last_block_does_not_end() {
+	let mut h = two_groups();
+	h.apply(marker(u32::MAX - 19, 1));
+	h.apply(request(1, 200));
+	assert_eq!(h.apply(marker(u32::MAX, 0)), Step::default());
+	assert!(h.ledger.waiting(1).is_some());
+}
+
+#[test]
+fn a_late_released_only_credits() {
+	let mut h = two_groups();
+	h.apply(request(1, 600));
+	assert_eq!(h.apply(marker(20, 1)), paid(1, 600, 100));
+	let payout = h.ledger.payout(1).copied();
+	assert_eq!(h.released(2, Some(1), &[1]), Step::default());
+	assert_eq!(h.free(), 500);
+	assert_eq!(h.ledger.open_legs(&acct(1), 1), 0);
+	assert_eq!(h.ledger.payout(1).copied(), payout);
+	// The same once the payout is over too.
+	h.apply(Input::Withdrawn { id: 1 });
+	assert_eq!(h.released(2, None, &[1]), Step::default());
+	assert_eq!(h.free(), 500);
+}
+
+/// The harness checks that each error changes nothing.
+#[test]
+fn a_waiting_request_is_a_duplicate_and_has_no_outcome() {
+	let mut h = two_groups();
+	h.apply(request(1, 600));
+	assert_eq!(
+		h.try_apply(request(1, 50)),
+		Err(LedgerError::DuplicateWithdrawal(1))
+	);
+	// The chain cannot have settled an answer that was never given.
+	for outcome in [Input::Withdrawn { id: 1 }, Input::WithdrawFailed { id: 1 }] {
+		assert_eq!(h.try_apply(outcome), Err(LedgerError::UnknownWithdrawal(1)));
+	}
+	assert_eq!(h.released(2, Some(1), &[1]), paid(1, 600, 600));
+	assert_eq!(
+		h.try_apply(request(1, 50)),
+		Err(LedgerError::DuplicateWithdrawal(1))
+	);
+}
+
+/// The payout stays open when the credit fails; the harness checks it.
+#[test]
+fn a_failed_payout_that_overflows_changes_nothing() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 5);
+	h.apply(request(1, 5));
+	h.deposit(acct(1), QUOTE, u128::MAX);
+	assert_eq!(
+		h.try_apply(Input::WithdrawFailed { id: 1 }),
+		Err(LedgerError::Balance(BalanceError::Overflow))
+	);
+}
+
+#[test]
+fn payouts_and_waiting_requests_are_part_of_the_state_hash() {
+	let mut h = two_groups();
+	h.apply(request(1, 50));
+	h.apply(request(2, 600));
+	let hash = h.ledger.state_hash();
+	let mut no_payouts = h.ledger.clone();
+	no_payouts.payouts.clear();
+	let mut none_waiting = h.ledger.clone();
+	none_waiting.waiting.clear();
+	assert_ne!(no_payouts.state_hash(), hash);
+	assert_ne!(none_waiting.state_hash(), hash);
+}

@@ -8,7 +8,7 @@ use crate::ApproveAgent;
 use clob_engine_core::{CancelOrder, CancelReason, CancelTarget, OrderId};
 
 /// A stop in market 0, signed by the wallet and never expiring.
-fn stop(
+pub(super) fn stop(
 	account: AccountId,
 	side: Side,
 	kind: StopKind,
@@ -68,7 +68,7 @@ impl Harness {
 }
 
 /// Places `stop` and returns its id. Panics unless it was placed.
-fn placed(h: &mut Harness, stop: PlaceStop) -> OrderId {
+pub(super) fn placed(h: &mut Harness, stop: PlaceStop) -> OrderId {
 	let id = h.next_seq();
 	let outputs = h.place_stop(stop);
 	assert!(

@@ -4,6 +4,7 @@ mod cancel;
 mod huge_tick;
 mod place;
 mod stops;
+mod withdraw;
 
 use super::{forwarded, only_message, Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 use crate::{Input, LedgerError, Outbound, Record, Returns};
@@ -372,14 +373,6 @@ fn an_unsupported_input_is_refused_by_the_ledger() {
 	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
 	let who = acct(1);
 	let inputs = [
-		Input::WithdrawRequested {
-			id: 0,
-			who,
-			asset: QUOTE,
-			amount: 1,
-		},
-		Input::Withdrawn { id: 0 },
-		Input::WithdrawFailed { id: 0 },
 		Input::EmergencyWithdrawn {
 			who,
 			asset: QUOTE,

@@ -14,8 +14,9 @@ impl Ledger {
 	}
 
 	/// Adds the credits to the free balances, takes the finished legs off the open ones, and
-	/// moves the group's watermark to `returns.last`. `Input::Returns` does this too; call it
-	/// directly only for returns that belong to the record just applied, since it takes no seq.
+	/// moves the group's watermark to `returns.last`. Then each released withdraw request that
+	/// still waits is answered, or the next group is asked. `Input::Returns` does this too; call
+	/// it directly only for returns that belong to the record just applied, since it takes no seq.
 	/// An error leaves the ledger as it was.
 	pub fn receive(&mut self, returns: &Returns) -> Result<Step, LedgerError> {
 		let applied = self.applied(returns.from);
@@ -32,9 +33,6 @@ impl Ledger {
 				first: returns.first,
 				last: returns.last,
 			});
-		}
-		if !returns.released.is_empty() {
-			return Err(LedgerError::Unsupported(self.last_seq));
 		}
 		// A run may name a key more than once, so each entry is checked against the ones before
 		// it, and nothing is written until all of them pass.
@@ -70,7 +68,7 @@ impl Ledger {
 			}
 		}
 		self.applied.insert(returns.from, returns.last);
-		Ok(Step::default())
+		self.released(&returns.released)
 	}
 }
 

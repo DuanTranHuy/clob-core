@@ -362,22 +362,6 @@ fn records_must_follow_in_seq_and_time() {
 	assert_eq!(matcher.apply(&advance(2, 1_000)), Ok(Applied::default()));
 }
 
-#[test]
-fn a_release_is_unsupported() {
-	let mut h = funded();
-	let seq = h.next_seq();
-	let release = Message::ReleaseFor {
-		withdraw_id: 1,
-		account: acct(1),
-		asset: BASE,
-		need: 1,
-	};
-	assert_eq!(
-		h.try_apply(message(seq, release)),
-		Err(MatcherError::Unsupported(seq))
-	);
-}
-
 /// Funds the matcher could not add up are refused before anything moves. Checked later, they
 /// would overflow in the middle of a match.
 #[test]

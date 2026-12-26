@@ -3,11 +3,9 @@ mod amend;
 mod caps;
 mod chain;
 mod frozen;
-mod has_account;
 mod open_counts;
 mod stops;
 mod stops_lifecycle;
-mod withdraw;
 
 use crate::{
 	AccountId, Engine, EngineMode, Input, OrderKind, Output, PlaceOrder, PlaceStop, Record, Side,

@@ -8,6 +8,8 @@
 //! - triggered stops run first in, first out, each at most once, and a stop that was
 //!   cancelled or rejected while queued never runs;
 //! - replaying the records from the start gives the same outputs and the same state.
+//!
+//! Not covered here: restoring a snapshot taken at any record, with the queue in it.
 
 mod common;
 

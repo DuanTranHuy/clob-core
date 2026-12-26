@@ -6,6 +6,7 @@ mod nonces;
 mod orders;
 mod returns;
 mod stops;
+mod withdraw;
 
 use super::{Ledger, LedgerError, Step};
 use crate::{Input, Record};

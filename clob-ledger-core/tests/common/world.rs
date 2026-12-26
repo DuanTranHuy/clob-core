@@ -2,10 +2,8 @@
 
 use super::{
 	acct,
-	ops::{
-		market_config, Case, Change, Fault, NoncePick, Op, Place, StopPrice, Trigger, DAY_MS, FULL,
-		HOUR_MS, TRADERS,
-	},
+	op::{Ask, Case, Change, Fault, NoncePick, Op, Place, StopPrice, Trigger},
+	ops::{market_config, DAY_MS, FULL, HOUR_MS, TRADERS},
 	oracle::Oracle,
 	FEES,
 };
@@ -14,7 +12,7 @@ use clob_engine_core::{
 	PlaceStop, Side, Signer, TimeInForce, Timestamp,
 };
 use clob_ledger_core::{ApproveAgent, Input, Record, RevokeAgent};
-use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq, WithdrawId};
 use std::collections::BTreeMap;
 
 /// Whether a stop, or an order whose kind and time in force let it rest.
@@ -62,6 +60,8 @@ struct World {
 	sent: Vec<Sent>,
 	markers: bool,
 	block: u32,
+	/// How many withdraw requests had an id of their own: 0, 1, and so on.
+	requests: WithdrawId,
 	/// 0.2.1 on the journal so far, to see the last prices, what is open, and which stops wait.
 	model: Oracle,
 }
@@ -101,6 +101,20 @@ impl World {
 			Trigger::At(ticks) => return ticks,
 		};
 		past(side, self.model.reference_price(market).unwrap_or(50), away)
+	}
+
+	/// The amount that `ask` means for `account` now.
+	fn amount(&self, account: &AccountId, asset: AssetKind, ask: Ask) -> u128 {
+		let free = self.model.available(account, asset);
+		match ask {
+			Ask::Within(amount) => free.checked_add(1).map_or(amount, |bound| amount % bound),
+			Ask::After { cancels, off } => {
+				let locks = self.model.locks(account, asset);
+				let freed: u128 = locks.iter().take(cancels).sum();
+				(free + freed).saturating_add_signed(off)
+			}
+			Ask::Exactly(amount) => amount,
+		}
 	}
 
 	fn marker(&mut self, inputs: u32) -> Draft {
@@ -336,6 +350,38 @@ impl World {
 					amount,
 				})
 			}
+			Op::Withdraw {
+				account,
+				asset,
+				ask,
+				again,
+			} => {
+				let earlier = again.and_then(|at| (at as u64).checked_rem(self.requests));
+				let id = earlier.unwrap_or_else(|| {
+					self.requests += 1;
+					self.requests - 1
+				});
+				let who = acct(account);
+				return self.announced(Input::WithdrawRequested {
+					id,
+					who,
+					asset,
+					amount: self.amount(&who, asset, ask),
+				});
+			}
+			Op::Outcome { pick, open, failed } => {
+				let counts = |id: &WithdrawId| !open || self.model.payout(*id).is_some();
+				let ids: Vec<_> = (0..=self.requests).filter(counts).collect();
+				// Without an open payout there is nothing to report.
+				let Some(id) = pick.checked_rem(ids.len()).map(|at| ids[at]) else {
+					return vec![];
+				};
+				return self.announced(if failed {
+					Input::WithdrawFailed { id }
+				} else {
+					Input::Withdrawn { id }
+				});
+			}
 			Op::List { market, credited } => return self.announced(listing(market, credited)),
 			Op::Update {
 				market,
@@ -498,6 +544,7 @@ impl Case {
 			sent: Vec::new(),
 			markers: self.markers,
 			block: 0,
+			requests: 0,
 			model: Oracle::new(self.fill_cap),
 		};
 		for input in self.setup() {

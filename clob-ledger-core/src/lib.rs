@@ -25,7 +25,9 @@ mod routes;
 pub use available::Available;
 pub use fused::{Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 pub use input::{ApproveAgent, Input, Record, Returns, RevokeAgent};
-pub use ledger::{AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Step};
+pub use ledger::{
+	AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Payout, Step, Waiting,
+};
 pub use routes::Routes;
 
 /// Compiles and runs the examples in the README with `cargo test --doc`.

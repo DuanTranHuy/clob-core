@@ -154,28 +154,6 @@ fn a_credit_that_overflows_is_fatal() {
 }
 
 #[test]
-fn a_released_withdrawal_is_unsupported() {
-	let mut h = two_open();
-	let returns = Returns {
-		credits: vec![(acct(1), QUOTE, 5)],
-		released: vec![9],
-		..run(1, 1)
-	};
-	let before = h.ledger.clone();
-	// Alone it is part of the record already applied; in a record, of that record.
-	let seq = h.seq;
-	assert_eq!(
-		h.ledger.receive(&returns),
-		Err(LedgerError::Unsupported(seq))
-	);
-	assert_eq!(h.ledger, before);
-	assert_eq!(
-		h.try_apply(Input::Returns(returns)),
-		Err(LedgerError::Unsupported(seq + 1))
-	);
-}
-
-#[test]
 fn from_run_packs_each_kind_in_order() {
 	let credit = |n, amount| Return::Credit {
 		account: acct(n),

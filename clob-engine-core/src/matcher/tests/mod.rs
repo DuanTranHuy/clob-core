@@ -13,6 +13,7 @@ mod markets;
 mod messages;
 mod open_counts;
 mod place;
+mod release;
 mod stops;
 mod stops_cancel;
 mod stops_lifecycle;
@@ -281,7 +282,8 @@ impl Harness {
 	}
 
 	fn receive(&mut self, returns: &[Return]) {
-		// Credits first, then closed legs, each with one entry per key in key order.
+		// Credits first, then closed legs, each with one entry per key in key order, and at
+		// most one released withdrawal at the end.
 		let keys: Vec<_> = returns
 			.iter()
 			.map(|returned| match returned {
@@ -289,7 +291,7 @@ impl Harness {
 				Return::Closed {
 					account, market, ..
 				} => (1, *account, None, *market),
-				Return::Released { .. } => panic!("nothing was to be released"),
+				Return::Released { .. } => (2, AccountId([0; 20]), None, 0),
 			})
 			.collect();
 		assert!(keys.is_sorted_by(|a, b| a < b), "{returns:?}");

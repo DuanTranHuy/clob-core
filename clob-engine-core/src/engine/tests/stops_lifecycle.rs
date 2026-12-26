@@ -73,49 +73,6 @@ fn emergency_withdraw_cancels_stops_locking_asset() {
 }
 
 #[test]
-fn withdraw_cancels_stops_to_free_funds() {
-	let mut h = Harness::listed();
-	h.deposit(acct(1), BASE, 300);
-	let old = placed(
-		&mut h,
-		stop(acct(1), Side::Sell, StopKind::Market, 45, 0, 1, 1),
-	);
-	let new = placed(
-		&mut h,
-		stop(acct(1), Side::Sell, StopKind::Limit, 44, 43, 2, 2),
-	);
-	assert_eq!(locked(&h, 1, BASE), 300);
-	// 200 short: the newest stop frees it, the older one stays.
-	let outputs = h.apply(Input::WithdrawRequested {
-		id: 1,
-		who: acct(1),
-		asset: BASE,
-		amount: 200,
-	});
-	assert_eq!(
-		outputs,
-		vec![
-			stop_cancelled(new, 1, CancelReason::Withdraw),
-			Output::WithdrawAnswered {
-				id: 1,
-				account: acct(1),
-				asset: BASE,
-				requested: 200,
-				paid: 200
-			},
-		]
-	);
-	assert_eq!(
-		h.engine.balance(&acct(1), BASE),
-		Balance {
-			available: 0,
-			locked: 100
-		}
-	);
-	assert!(h.engine.stop(old).is_some());
-}
-
-#[test]
 fn unfreeze_cancels_stops() {
 	let mut h = funded();
 	placed(

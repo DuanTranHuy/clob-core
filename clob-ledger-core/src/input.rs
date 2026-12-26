@@ -129,7 +129,8 @@ pub enum Input {
 	PlaceOrder(PlaceOrder),
 	/// Cancels one order or stop; a user input.
 	CancelOrder(CancelOrder),
-	/// An account asked to withdraw; the ledger answers with the amount it can pay.
+	/// An account asked to withdraw. The ledger answers with the amount it can pay, at once or
+	/// after matcher groups cancelled orders to free more.
 	WithdrawRequested {
 		/// The request id.
 		id: WithdrawId,

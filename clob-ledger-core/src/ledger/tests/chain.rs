@@ -1,6 +1,6 @@
 use super::*;
-use crate::{ChainCursor, LedgerConfig, Returns, Routes};
-use clob_engine_core::{BalanceError, EngineMode};
+use crate::{ChainCursor, LedgerConfig, Routes};
+use clob_engine_core::{BalanceError, CancelOrder, CancelTarget, EngineMode};
 
 fn treasury_set(seq: Seq, timestamp: Timestamp) -> Record {
 	Record {
@@ -216,7 +216,7 @@ fn state_hash_tracks_state() {
 	assert_eq!(a.ledger.state_hash(), b.ledger.state_hash());
 }
 
-fn marker(number: u32, inputs: u32) -> Input {
+pub(super) fn marker(number: u32, inputs: u32) -> Input {
 	Input::ChainBlock {
 		number,
 		hash: [number as u8; 32],
@@ -255,6 +255,25 @@ fn marker_sets_cursor_and_inputs_count_up() {
 	assert!(!cursor(&h).is_complete());
 	h.apply(Input::TreasurySet { account: TREASURY });
 	assert_eq!(cursor(&h), ChainCursor { seen: 2, ..start });
+	assert!(cursor(&h).is_complete());
+}
+
+#[test]
+fn user_records_do_not_count() {
+	let mut h = Harness::listed();
+	h.deposit(acct(1), QUOTE, 10_000);
+	h.apply(marker(3, 2));
+	h.deposit(acct(1), QUOTE, 1);
+	assert_eq!(cursor(&h).seen, 1);
+	h.place(limit(acct(1), Side::Buy, 50, 2, 1));
+	h.apply(Input::CancelOrder(CancelOrder {
+		account: acct(1),
+		market: 0,
+		target: CancelTarget::Nonce(1),
+		signer: Signer::Account,
+	}));
+	assert_eq!(cursor(&h).seen, 1);
+	h.deposit(acct(1), QUOTE, 1);
 	assert!(cursor(&h).is_complete());
 }
 
@@ -370,14 +389,6 @@ fn withdraw_rejected_and_batch_settled_only_move_the_cursor() {
 fn an_unhandled_input_is_unsupported() {
 	let who = acct(1);
 	let inputs = [
-		Input::WithdrawRequested {
-			id: 0,
-			who,
-			asset: QUOTE,
-			amount: 1,
-		},
-		Input::Withdrawn { id: 0 },
-		Input::WithdrawFailed { id: 0 },
 		Input::EmergencyWithdrawn {
 			who,
 			asset: QUOTE,
@@ -387,14 +398,6 @@ fn an_unhandled_input_is_unsupported() {
 			epoch: 1,
 			ledger: vec![],
 		},
-		Input::Returns(Returns {
-			from: 1,
-			first: 1,
-			last: 1,
-			credits: vec![],
-			closed: vec![],
-			released: vec![1],
-		}),
 	];
 	let mut h = Harness::listed();
 	h.deposit(who, QUOTE, 10_000);

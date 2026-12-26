@@ -11,6 +11,7 @@ mod open_counts;
 mod orders;
 mod place;
 mod pool;
+mod release;
 mod stops;
 #[cfg(test)]
 mod tests;
@@ -91,8 +92,8 @@ pub struct Applied {
 	/// Events, in the order they happened.
 	pub outputs: Vec<Output>,
 	/// What goes back to the ledgers: one credit per `(account, asset)`, in that order, then
-	/// the closed legs by `(account, market)`. A credit to a fee account holds the fees paid
-	/// out with this record.
+	/// the closed legs by `(account, market)`, then `Released` if the record was a
+	/// `ReleaseFor`. A credit to a fee account holds the fees paid out with this record.
 	pub returns: Vec<Return>,
 }
 
@@ -241,6 +242,13 @@ impl Matcher {
 		self.release_due_fees(record.timestamp)?;
 		let mut returns = self.pool.sweep()?;
 		returns.extend(self.legs.take_closed()?);
+		if let MatcherInput::Message {
+			message: Message::ReleaseFor { withdraw_id, .. },
+			..
+		} = record.input
+		{
+			returns.push(Return::Released { withdraw_id });
+		}
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
 		Ok(Applied { outputs, returns })
@@ -294,7 +302,12 @@ impl Matcher {
 				self.legs.opened(stop.account, stop.market)?;
 				self.place_stop(seq, stop)?
 			}
-			Message::ReleaseFor { .. } => return Err(MatcherError::Unsupported(seq)),
+			Message::ReleaseFor {
+				account,
+				asset,
+				need,
+				..
+			} => self.release_for(account, *asset, *need)?,
 		};
 		self.applied.insert(source.from, source.seq);
 		Ok(outputs)

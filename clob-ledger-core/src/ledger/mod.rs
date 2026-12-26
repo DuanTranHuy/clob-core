@@ -8,9 +8,11 @@ mod orders;
 mod returns;
 #[cfg(test)]
 mod tests;
+mod withdraw;
 
 pub use agents::AgentGrant;
 pub use chain::ChainCursor;
+pub use withdraw::{Payout, Waiting};
 
 use crate::{nonce::NonceWindow, Available, Input, Record, Routes};
 use clob_engine_core::{
@@ -103,8 +105,8 @@ pub enum LedgerError {
 	/// `Withdrawn` or `WithdrawFailed` for a request with no open payout.
 	#[error("withdraw request {0} is unknown")]
 	UnknownWithdrawal(WithdrawId),
-	/// `WithdrawRequested` for an id whose payout is still open.
-	#[error("withdraw request {0} was already answered")]
+	/// `WithdrawRequested` for an id that still waits for its answer or whose payout is open.
+	#[error("withdraw request {0} already exists")]
 	DuplicateWithdrawal(WithdrawId),
 	/// An input that only applies while the exchange is frozen.
 	#[error("the input needs the exchange to be frozen")]
@@ -205,6 +207,10 @@ pub struct Ledger {
 	/// The last matcher record whose returns are applied, per group.
 	applied: BTreeMap<GroupId, Seq>,
 	chain: Option<ChainCursor>,
+	/// Requests answered with money, by id, until the chain reports what became of them.
+	payouts: BTreeMap<WithdrawId, Payout>,
+	/// Requests not answered yet, by id. An id is never in both maps.
+	waiting: BTreeMap<WithdrawId, Waiting>,
 	/// Configuration, not state: left out of the encoding (and of `state_hash`). Whoever
 	/// replays the records sets it with `with_config`.
 	#[codec(skip)]
@@ -277,21 +283,24 @@ impl Ledger {
 			Input::Amend(amend) => step = self.amend(record.timestamp, amend)?,
 			Input::CancelOrder(cancel) => step = self.cancel_order(record.timestamp, cancel),
 			Input::CancelAll(cancel) => step = self.cancel_all(record.timestamp, cancel),
-			Input::Returns(returns) if returns.released.is_empty() => {
-				step = self.receive(returns)?;
-			}
-			// Only a matcher knows which stops triggered. The chain inputs only move the cursor;
-			// the last two are journalled for the projection.
+			Input::WithdrawRequested {
+				id,
+				who,
+				asset,
+				amount,
+			} => step = self.withdraw_requested(*id, who, *asset, *amount)?,
+			Input::Withdrawn { id } => self.withdrawn(*id)?,
+			Input::WithdrawFailed { id } => self.withdraw_failed(*id)?,
+			Input::ChainBlock { number, .. } => step = self.end_waits(*number)?,
+			Input::Returns(returns) => step = self.receive(returns)?,
+			// Only a matcher knows which stops triggered. The other two only move the cursor; they
+			// are journalled for the projection.
 			Input::RunTriggeredStop
-			| Input::ChainBlock { .. }
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::WithdrawRequested { .. }
-			| Input::Withdrawn { .. }
-			| Input::WithdrawFailed { .. }
-			| Input::EmergencyWithdrawn { .. }
-			| Input::Unfrozen { .. }
-			| Input::Returns(_) => return Err(LedgerError::Unsupported(record.seq)),
+			Input::EmergencyWithdrawn { .. } | Input::Unfrozen { .. } => {
+				return Err(LedgerError::Unsupported(record.seq));
+			}
 		}
 		Ok(step)
 	}

@@ -1,10 +1,13 @@
 //! The published engine 0.2.1. It has its own copies of every type, `clob-primitives`
 //! included, so records reach it as SCALE bytes and answers come back as `Debug` text.
 
-use clob_engine_core::{AccountId, OrderId, Side};
+use clob_engine_core::{
+	lock::{lock_of, locked_asset},
+	AccountId, OrderId, Side,
+};
 use clob_engine_core_v02 as v02;
-use clob_ledger_core::Record;
-use clob_primitives::{AssetKind, MarketConfig, MarketId};
+use clob_ledger_core::{Payout, Record};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
 use std::collections::BTreeMap;
 
@@ -88,6 +91,36 @@ impl Oracle {
 	pub fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		let account = v02::AccountId(account.0);
 		self.engine.balance(&account, same(&asset)).available
+	}
+
+	/// What each open order and stop of `account` locks of `asset`, newest first.
+	pub fn locks(&self, account: &AccountId, asset: AssetKind) -> Vec<u128> {
+		let config = |market| self.market_config(market).expect("a listed market");
+		let orders = self.engine.open_orders().map(|order| {
+			let (config, side) = (config(order.market), same(&order.side));
+			let lock = lock_of(&config, side, order.price_ticks, order.remaining_lots);
+			(order.id, order.account, lock.expect("a resting lock fits"))
+		});
+		let stops = self.engine.open_stops().map(|stop| {
+			let of = locked_asset(&config(stop.market), same(&stop.side));
+			(stop.id, stop.account, (of, stop.locked))
+		});
+		let mut locks: Vec<_> = orders
+			.chain(stops)
+			.filter(|(_, owner, (of, _))| owner.0 == account.0 && *of == asset)
+			.map(|(id, _, (_, amount))| (id, amount))
+			.collect();
+		locks.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
+		locks.into_iter().map(|(_, amount)| amount).collect()
+	}
+
+	/// The payout of request `id`, while it is open.
+	pub fn payout(&self, id: WithdrawId) -> Option<Payout> {
+		self.engine.payout(id).map(|payout| Payout {
+			who: AccountId(payout.who.0),
+			asset: same(&payout.asset),
+			amount: payout.amount,
+		})
 	}
 
 	/// `(available, locked)` of every non-zero balance.
