@@ -14,6 +14,11 @@ impl FeeInterval {
 	pub fn new(ms: u64) -> Option<FeeInterval> {
 		(ms > 0).then_some(FeeInterval(ms))
 	}
+
+	/// The interval in milliseconds.
+	pub fn get(self) -> u64 {
+		self.0
+	}
 }
 
 impl Default for FeeInterval {

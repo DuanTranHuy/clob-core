@@ -203,7 +203,23 @@ impl BatchBuilder {
 					}
 					self.cuts.void();
 				}
-				_ => {}
+				// No money moves on the chain for these. Listed one by one, so that a new variant
+				// does not compile until it is placed.
+				Output::OrderAccepted { .. }
+				| Output::OrderRejected { .. }
+				| Output::OrderRested { .. }
+				| Output::OrderCancelled { .. }
+				| Output::CancelRejected { .. }
+				| Output::CancelledAll { .. }
+				| Output::AgentApproved { .. }
+				| Output::AgentRevoked { .. }
+				| Output::AgentRejected { .. }
+				| Output::Amended { .. }
+				| Output::AmendRejected { .. }
+				| Output::StopPlaced { .. }
+				| Output::StopCancelled { .. }
+				| Output::StopRejected { .. }
+				| Output::StopTriggered { .. } => {}
 			}
 		}
 		self.pending.push(Pending {

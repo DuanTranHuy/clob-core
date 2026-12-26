@@ -6,7 +6,7 @@
 //! `cancel_all_stays_linear` runs with every test and fails on a cost far above linear. The
 //! numbers come from the timing run, by hand:
 //!
-//! `cargo test --release -p clob-engine-core@0.3.0 cancel_all_timing -- --ignored --nocapture`
+//! `cargo test --release --manifest-path clob-engine-core/Cargo.toml cancel_all_timing -- --ignored --nocapture`
 
 use super::{
 	cap_timing::{apply_next, loaded},

@@ -4,8 +4,8 @@
 mod common;
 
 use clob_engine_core::{
-	CancelOrder, CancelTarget, OrderId, OrderKind, Output, PlaceOrder, Side, Signer, TimeInForce,
-	MAX_FILLS_PER_ORDER,
+	CancelOrder, CancelTarget, FillCap, OrderId, OrderKind, Output, PlaceOrder, Side, Signer,
+	TimeInForce,
 };
 use clob_ledger_core::Input;
 use common::{acct, assert_locks_match_orders, Driver, BASE, QUOTE};
@@ -52,8 +52,8 @@ struct ModelOrder {
 }
 
 /// Orders in arrival order; every step scans the whole list.
-#[derive(Default)]
 struct Model {
+	fill_cap: usize,
 	orders: Vec<ModelOrder>,
 }
 
@@ -116,7 +116,7 @@ impl Model {
 				events.push(Event::Cancelled(own.id, own.remaining));
 				continue;
 			}
-			if fills == MAX_FILLS_PER_ORDER {
+			if fills == self.fill_cap {
 				capped = true;
 				break;
 			}
@@ -238,13 +238,18 @@ fn op() -> impl Strategy<Value = Op> {
 
 proptest! {
 	#[test]
-	fn fused_matches_the_reference_model(ops in prop::collection::vec(op(), 1..200)) {
-		let mut driver = Driver::listed(0, 0);
+	fn fused_matches_the_reference_model(
+		// Low, so that orders often reach it: a case has far fewer makers than the default cap.
+		fill_cap in 1usize..=4,
+		ops in prop::collection::vec(op(), 1..200),
+	) {
+		let cap = FillCap::new(fill_cap).expect("a valid cap");
+		let mut driver = Driver::capped(cap, 0, 0);
 		for n in 0..4 {
 			driver.apply(Input::Deposited { who: acct(n), asset: BASE, amount: 1 << 100 });
 			driver.apply(Input::Deposited { who: acct(n), asset: QUOTE, amount: 1 << 100 });
 		}
-		let mut model = Model::default();
+		let mut model = Model { fill_cap, orders: Vec::new() };
 		let mut placed: Vec<(OrderId, u8)> = Vec::new();
 		for (nonce, op) in (1u64..).zip(&ops) {
 			let id = driver.next_seq();

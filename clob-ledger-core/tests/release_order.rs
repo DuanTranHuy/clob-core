@@ -34,7 +34,6 @@ impl Exchange {
 		let map = BTreeMap::from([(0, GROUPS[0]), (1, GROUPS[1])]);
 		let mut exchange = Exchange {
 			ledger: Ledger::default().with_config(LedgerConfig {
-				id: LEDGER,
 				routes: Routes::by_market(map, u32::MAX),
 				..LedgerConfig::default()
 			}),

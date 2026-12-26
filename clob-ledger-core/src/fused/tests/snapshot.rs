@@ -6,7 +6,7 @@ use super::*;
 use crate::{decode_fused_snapshot, encode_fused_snapshot, encode_ledger_snapshot};
 use clob_engine_core::{
 	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, Funds, GroupId, Market,
-	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+	MatcherRecord, OrderId, Source, Stop, MATCHER_SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION,
 };
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -371,7 +371,12 @@ fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
 	let matcher = encode_matcher_snapshot(h.fused.matcher());
 	let other_half = &good[..good.len() - matcher.len()];
 	let with = |fields: &MatcherFields| {
-		let framed = frame::encode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, seq, fields);
+		let framed = frame::encode(
+			MATCHER_SNAPSHOT_MAGIC,
+			MATCHER_SNAPSHOT_VERSION,
+			seq,
+			fields,
+		);
 		[other_half, &framed].concat()
 	};
 

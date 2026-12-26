@@ -79,7 +79,6 @@ impl Fused {
 	/// How the ledger of a fused exchange is set up.
 	pub(crate) fn ledger_config(withdraw_blocks: u32) -> LedgerConfig {
 		LedgerConfig {
-			id: LEDGER_GROUP,
 			routes: Routes::single(MATCHER_GROUP),
 			withdraw_blocks,
 			// Nothing waits between the records of a fused exchange.
@@ -163,6 +162,21 @@ impl Fused {
 	/// The matcher.
 	pub fn matcher(&self) -> &Matcher {
 		&self.matcher
+	}
+
+	/// The cap on the fills of one order, as given to [`Fused::new`] or to the decoder.
+	pub fn fill_cap(&self) -> FillCap {
+		self.matcher.fill_cap()
+	}
+
+	/// How often fees are paid out, as given to [`Fused::new`] or to the decoder.
+	pub fn fee_interval(&self) -> FeeInterval {
+		self.matcher.fee_interval()
+	}
+
+	/// The `withdraw_blocks` given to [`Fused::new`] or to the decoder.
+	pub fn withdraw_blocks(&self) -> u32 {
+		self.ledger.config().withdraw_blocks
 	}
 
 	/// Everything `account` owns of `asset`: free, held by open orders and stops, and, for a fee

@@ -8,7 +8,7 @@ use clob_engine_core::{
 	AccountId, Amend, Applied, CancelAll, CancelOrder, CancelReason, CancelTarget, EngineMode,
 	FeeInterval, FillCap, Funds, Matcher, MatcherInput, MatcherRecord, Message, OrderKind, Output,
 	PlaceOrder, PlaceStop, Return, Side, Signer, Source, StopKind, TimeInForce,
-	MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+	MATCHER_SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION,
 };
 use clob_primitives::{AssetKind, MarketConfig};
 use scale_codec::Encode;
@@ -267,7 +267,7 @@ fn stored_bytes_are_pinned() {
 	assert!(applied.iter().any(pays_fees), "fees were paid out");
 
 	let snapshot = encode_matcher_snapshot(&matcher);
-	assert_eq!(snapshot[..8], SNAPSHOT_MAGIC);
+	assert_eq!(snapshot[..8], MATCHER_SNAPSHOT_MAGIC);
 	assert_eq!(snapshot[8..12], MATCHER_SNAPSHOT_VERSION.to_le_bytes());
 	assert_eq!(
 		[&records.encode(), &snapshot].map(|bytes| hash(bytes)),

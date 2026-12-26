@@ -142,6 +142,7 @@ mod book;
 pub mod frame;
 pub mod hash;
 pub mod lock;
+pub mod market;
 mod matcher;
 mod message;
 mod output;
@@ -153,8 +154,8 @@ pub use book::{crosses, Book};
 pub use matcher::{
 	decode_matcher_snapshot, encode_matcher_snapshot, Amend, Applied, BalanceError, CancelAll,
 	CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap, Market, Matcher, MatcherError,
-	MatcherInput, MatcherRecord, Order, PlaceOrder, PlaceStop, Stop, MATCHER_SNAPSHOT_VERSION,
-	MAX_FILLS_PER_ORDER, SNAPSHOT_MAGIC,
+	MatcherInput, MatcherRecord, Order, PlaceOrder, PlaceStop, Stop, MATCHER_SNAPSHOT_MAGIC,
+	MATCHER_SNAPSHOT_VERSION, MAX_FILLS_PER_ORDER,
 };
 pub use message::{Funds, GroupId, Message, Return, Source};
 pub use output::{CancelReason, Fill, Output, RejectReason};

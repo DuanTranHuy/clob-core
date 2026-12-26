@@ -48,7 +48,7 @@ impl Matcher {
 	/// account's lands between two of its cancels, so no order it covers can trade first and
 	/// none placed after it is touched. Each cancel costs a handful of map operations, wherever
 	/// the order rests or the stop waits, so the step is linear in what the account has open,
-	/// which `max_open_orders` bounds per market (`tests/cancel_all_timing.rs` measures it).
+	/// which `max_open_orders` bounds per market (`matcher/tests/cancel_all_timing.rs` measures it).
 	///
 	/// An empty scope is a `CancelledAll` with `count = 0`. Allowed in every mode, like
 	/// `cancel`.

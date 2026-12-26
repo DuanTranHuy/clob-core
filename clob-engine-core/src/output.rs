@@ -68,7 +68,9 @@ pub enum CancelReason {
 	FillLimit,
 	/// Cancelled to free funds for a withdraw request.
 	Withdraw,
-	/// Cancelled because the owner emergency-withdrew the locked asset.
+	/// Not emitted since 0.3: an emergency withdrawal no longer cancels orders, and they go with
+	/// the next epoch. Up to 0.2 it cancelled those that locked the withdrawn asset. The variant
+	/// stays for code that maps every reason to a wire value.
 	Emergency,
 	/// Self-trade prevention removed the resting order.
 	SelfTrade,
@@ -330,7 +332,7 @@ pub enum Output {
 		stop: Stop,
 	},
 	/// A pending or queued stop is gone and its lock released: its owner cancelled it
-	/// (`User`), or the core did to free funds (`Withdraw`, `Emergency`).
+	/// (`User`), or the core did to free funds (`Withdraw`).
 	StopCancelled {
 		/// The stop's id.
 		stop_id: OrderId,
@@ -338,7 +340,7 @@ pub enum Output {
 		account: AccountId,
 		/// The stop's market.
 		market: MarketId,
-		/// Why it was cancelled: `User`, `Withdraw`, or `Emergency`.
+		/// Why it was cancelled: `User` or `Withdraw`.
 		reason: CancelReason,
 	},
 	/// A pending or queued stop failed a check after it was placed, so it is gone and its

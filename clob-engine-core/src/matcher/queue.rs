@@ -1,7 +1,7 @@
 //! The triggered queue: stops whose trigger was reached, waiting to run, first in first out.
 //!
-//! A queued stop can leave from the middle (a cancel, a disabled market, an emergency
-//! withdrawal), and a cascade can queue every pending stop of a market at once, so the queue
+//! A queued stop can leave from the middle (a cancel, a disabled market, a withdrawal that
+//! needs its funds), and a cascade can queue every pending stop of a market at once, so the queue
 //! finds a stop by id instead of walking itself: each entry has a position, and a second map
 //! goes from id to position. Positions only say who is ahead of whom. They are not state: the
 //! encoding is the ids in queue order, exactly what the `VecDeque<OrderId>` it replaces

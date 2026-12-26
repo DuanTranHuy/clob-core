@@ -3,7 +3,10 @@
 
 use super::{Ledger, LedgerError};
 use crate::Input;
-use clob_engine_core::{AccountId, EngineMode};
+use clob_engine_core::{
+	market::{check_listing, check_update},
+	AccountId, EngineMode,
+};
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use scale_codec::{Decode, Encode};
 
@@ -94,11 +97,8 @@ impl Ledger {
 		if self.markets.contains_key(&id) {
 			return Err(LedgerError::MarketExists(id));
 		}
-		let valid = config.is_valid()
-			&& initial_price_ticks > 0
-			&& credited.0 <= amounts.0
-			&& credited.1 <= amounts.1;
-		if !valid {
+		check_listing(id, config, initial_price_ticks)?;
+		if credited.0 > amounts.0 || credited.1 > amounts.1 {
 			return Err(LedgerError::InvalidMarket(id));
 		}
 		let treasury = self.treasury.ok_or(LedgerError::TreasuryUnset)?;
@@ -122,16 +122,7 @@ impl Ledger {
 			.markets
 			.get_mut(&id)
 			.ok_or(LedgerError::UnknownMarket(id))?;
-		if !config.is_valid() {
-			return Err(LedgerError::InvalidMarket(id));
-		}
-		let same_units = current.base == config.base
-			&& current.quote == config.quote
-			&& current.tick_size == config.tick_size
-			&& current.lot_size == config.lot_size;
-		if !same_units {
-			return Err(LedgerError::MarketChanged(id));
-		}
+		check_update(id, current, config)?;
 		*current = *config;
 		Ok(())
 	}

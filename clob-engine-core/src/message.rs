@@ -8,6 +8,15 @@ use scale_codec::{Decode, Encode};
 pub type GroupId = u32;
 
 /// Where a parcel of messages comes from.
+///
+/// It carries neither the epoch nor the seq of the message before it, and the matcher refuses only
+/// a message that is not after the last one it applied from the group. So whoever delivers
+/// messages must:
+///
+/// - refuse a message of an epoch other than the matcher's: a new epoch forgets the last message,
+///   and an old one would then bring money of the old epoch;
+/// - find gaps: a message that is lost is an order and its funds that are lost;
+/// - when it packs what the matcher returns into runs, end a run at a [`Return::Released`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Source {
 	/// The group that sent it.

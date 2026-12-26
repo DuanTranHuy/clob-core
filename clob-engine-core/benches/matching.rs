@@ -3,7 +3,7 @@
 //! It times the matcher alone: each order comes with its funds, and nobody books the returns.
 //! Design target: about 100k orders per second on one core. This benchmark measures progress
 //! toward that target; its result is not a claim. Run:
-//! `cargo bench -p clob-engine-core@0.3.0 --bench matching`.
+//! `cargo bench --manifest-path clob-engine-core/Cargo.toml --bench matching`.
 
 use clob_engine_core::{
 	lock::lock_of, AccountId, Funds, Matcher, MatcherInput, MatcherRecord, Message, OrderKind,

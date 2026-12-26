@@ -53,6 +53,14 @@ pub struct RevokeAgent {
 }
 
 /// What a matcher group sent back over a run of its records, summed up. Not a chain input.
+///
+/// It carries neither the epoch nor the seq of the run before it, and the ledger refuses only a
+/// run that does not start after the last one it applied. So whoever delivers runs must:
+///
+/// - refuse a run of an epoch other than the ledger's: a new epoch forgets the last run, and an
+///   old one would then pay in money of the old epoch;
+/// - find gaps: a run that is lost is credits and closed legs that are lost;
+/// - end a run at the first [`Released`](clob_engine_core::Return::Released).
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Returns {
 	/// The matcher group that sent it.
@@ -454,6 +462,7 @@ mod tests {
 			.collect();
 		assert_eq!(not_chain, [6, 7, 13, 16, 17, 18, 19, 20, 21, 22]);
 	}
+
 	/// Encodes to exactly `parts`, and back.
 	fn assert_golden(input: Input, parts: &[&[u8]]) {
 		let expected = parts.concat();

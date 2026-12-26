@@ -30,12 +30,14 @@ pub use fill_cap::{FillCap, MAX_FILLS_PER_ORDER};
 pub use markets::{EngineMode, Market};
 pub use orders::Order;
 pub use snapshot::{
-	decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
+	decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_MAGIC,
+	MATCHER_SNAPSHOT_VERSION,
 };
 pub use stops::Stop;
 
 use crate::{
-	hash::keccak256, AccountId, GroupId, Message, OrderId, Output, Return, Side, Source, Timestamp,
+	hash::keccak256, market::MarketFault, AccountId, GroupId, Message, OrderId, Output, Return,
+	Side, Source, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq};
 use legs::LegTally;
@@ -192,6 +194,15 @@ pub enum MatcherError {
 	NotFrozen,
 }
 
+impl From<MarketFault> for MatcherError {
+	fn from(fault: MarketFault) -> MatcherError {
+		match fault {
+			MarketFault::Invalid(id) => MatcherError::InvalidMarket(id),
+			MarketFault::Changed(id) => MatcherError::MarketChanged(id),
+		}
+	}
+}
+
 /// The books, the stops, and the funds of both. Every collection is ordered, so the SCALE encoding,
 /// and therefore `state_hash`, depends only on the state, never on history or hashing seeds.
 ///
@@ -253,6 +264,16 @@ impl Matcher {
 	/// replays a journal must match with the cap the journal was written with.
 	pub fn with_fill_cap(self, fill_cap: FillCap) -> Matcher {
 		Matcher { fill_cap, ..self }
+	}
+
+	/// The cap on the fills of one order.
+	pub fn fill_cap(&self) -> FillCap {
+		self.fill_cap
+	}
+
+	/// How often accrued fees are paid out.
+	pub fn fee_interval(&self) -> FeeInterval {
+		self.fee_interval
 	}
 
 	/// Applies one record. `record.seq` must be `last_seq() + 1` (so the first record is 1)

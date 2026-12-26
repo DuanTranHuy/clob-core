@@ -47,18 +47,16 @@ fn last_timestamp_tracks_records() {
 #[test]
 fn config_defaults_and_is_not_state() {
 	let default = LedgerConfig::default();
-	assert_eq!(default.id, 0);
 	assert_eq!(default.routes, Routes::single(1));
 	assert_eq!(default.withdraw_blocks, 20);
 	assert_eq!(default.withdraw_answers, 64);
 	let config = LedgerConfig {
-		id: 7,
 		routes: Routes::single(8),
 		withdraw_blocks: 9,
 		withdraw_answers: 5,
 	};
 	let ledger = Ledger::default().with_config(config.clone());
-	assert_eq!(ledger.config, config);
+	assert_eq!(ledger.config(), &config);
 	assert_eq!(ledger.state_hash(), Ledger::default().state_hash());
 }
 
@@ -130,6 +128,19 @@ fn market_created_credits_both_assets_or_none() {
 			Err(LedgerError::Balance(BalanceError::Overflow))
 		);
 	}
+}
+
+#[test]
+fn the_markets_and_the_fee_account_can_be_read() {
+	let mut h = Harness::new();
+	assert_eq!(h.ledger.fee_account(), None);
+	assert_eq!(h.ledger.markets().count(), 0);
+	h.apply(Input::TreasurySet { account: TREASURY });
+	h.apply(Input::FeeAccountSet { account: FEES });
+	h.list(3);
+	h.list(0);
+	assert_eq!(h.ledger.fee_account(), Some(FEES));
+	assert!(h.ledger.markets().eq([(0, &config()), (3, &config())]));
 }
 
 #[test]

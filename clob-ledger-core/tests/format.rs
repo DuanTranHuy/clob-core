@@ -211,7 +211,6 @@ fn numbered(inputs: impl IntoIterator<Item = Input>) -> Vec<Record> {
 /// with that.
 fn ledger_config() -> LedgerConfig {
 	LedgerConfig {
-		id: 3,
 		routes: Routes::by_market(BTreeMap::from([(1, 2)]), 1),
 		withdraw_blocks: 2,
 		withdraw_answers: 64,
@@ -510,4 +509,9 @@ fn fused_snapshot_then_replay_equals_straight_replay() {
 	assert_ne!(decode(fill_cap(), fee_interval(), 20), straight);
 	assert_ne!(decode(fill_cap(), FeeInterval::default(), 3), straight);
 	assert_ne!(decode(FillCap::default(), fee_interval(), 3), straight);
+	// Each can be read back, to store it beside the journal.
+	let restored = restored_fused(&straight);
+	assert_eq!(restored.fill_cap(), fill_cap());
+	assert_eq!(restored.fee_interval().get(), fee_interval().get());
+	assert_eq!(restored.withdraw_blocks(), WITHDRAW_BLOCKS);
 }

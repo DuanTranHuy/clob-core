@@ -17,7 +17,7 @@ use scale_codec::{Decode, Error, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The first eight bytes of every encoded matcher snapshot.
-pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBSNAP";
+pub const MATCHER_SNAPSHOT_MAGIC: [u8; 8] = *b"CLOBSNAP";
 /// The version of the matcher snapshot format, which tracks the encoding of the matcher's state.
 /// Versions up to 7 held the engine of releases 0.1 and 0.2, accounts included. Bytes of any
 /// other version are refused, never skipped.
@@ -27,7 +27,7 @@ pub const MATCHER_SNAPSHOT_VERSION: u32 = 8;
 /// interval are configuration and not in it.
 pub fn encode_matcher_snapshot(matcher: &Matcher) -> Vec<u8> {
 	frame::encode(
-		SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_MAGIC,
 		MATCHER_SNAPSHOT_VERSION,
 		matcher.last_seq,
 		matcher,
@@ -47,7 +47,7 @@ pub fn decode_matcher_snapshot(
 	fee_interval: FeeInterval,
 ) -> Result<Matcher, &'static str> {
 	let matcher = frame::decode(
-		SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_MAGIC,
 		MATCHER_SNAPSHOT_VERSION,
 		bytes,
 		seq,

@@ -12,7 +12,7 @@ use crate::{
 		decode_matcher_snapshot, encode_matcher_snapshot, pool::StoredPool,
 		MATCHER_SNAPSHOT_VERSION,
 	},
-	FillCap, OrderId, StopKind, SNAPSHOT_MAGIC,
+	FillCap, OrderId, StopKind, MATCHER_SNAPSHOT_MAGIC,
 };
 use scale_codec::{Decode, Encode, Output as Sink};
 
@@ -316,7 +316,12 @@ fn a_snapshot_names_what_is_wrong_with_a_part() {
 	let mut state = h.matcher.encode();
 	state.truncate(state.len() - vec![queued].encode().len());
 	state.extend(vec![queued, queued].encode());
-	let framed = frame::encode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, seq, &Raw(state));
+	let framed = frame::encode(
+		MATCHER_SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_VERSION,
+		seq,
+		&Raw(state),
+	);
 	assert_eq!(
 		decode(&framed, seq),
 		Err("a stop is in the triggered queue twice")
@@ -331,7 +336,7 @@ fn a_snapshot_of_another_seq_is_refused() {
 	let bytes = encode_matcher_snapshot(&h.matcher);
 	assert_eq!(decode(&bytes, seq + 1), Err("taken at another seq"));
 	let lying = frame::encode(
-		SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_MAGIC,
 		MATCHER_SNAPSHOT_VERSION,
 		seq + 1,
 		&h.matcher,
@@ -360,7 +365,14 @@ fn a_damaged_snapshot_never_panics() {
 	queue(&mut h, next);
 	assert!(h.matcher.is_triggered(queued));
 	let (seq, state) = (h.matcher.last_seq, h.matcher.encode());
-	let framed = |state| frame::encode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, seq, &Raw(state));
+	let framed = |state| {
+		frame::encode(
+			MATCHER_SNAPSHOT_MAGIC,
+			MATCHER_SNAPSHOT_VERSION,
+			seq,
+			&Raw(state),
+		)
+	};
 	assert_eq!(framed(state.clone()), encode_matcher_snapshot(&h.matcher));
 	for at in 0..state.len() {
 		assert!(decode(&framed(state[..at].to_vec()), seq).is_err());

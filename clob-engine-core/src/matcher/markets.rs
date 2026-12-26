@@ -1,7 +1,10 @@
 //! Markets and the exchange mode, as the chain reports them.
 
 use super::{Matcher, MatcherError};
-use crate::{Book, Output, RejectReason};
+use crate::{
+	market::{check_listing, check_update},
+	Book, Output, RejectReason,
+};
 use clob_primitives::{MarketConfig, MarketId};
 use scale_codec::{Decode, Encode};
 
@@ -40,9 +43,7 @@ impl Matcher {
 		if self.markets.contains_key(&id) {
 			return Err(MatcherError::MarketExists(id));
 		}
-		if !config.is_valid() || initial_price_ticks == 0 {
-			return Err(MatcherError::InvalidMarket(id));
-		}
+		check_listing(id, config, initial_price_ticks)?;
 		self.markets.insert(
 			id,
 			Market {
@@ -66,19 +67,10 @@ impl Matcher {
 			.markets
 			.get_mut(&id)
 			.ok_or(MatcherError::UnknownMarket(id))?;
-		if !config.is_valid() {
-			return Err(MatcherError::InvalidMarket(id));
-		}
-		let current = market.config;
-		let same_units = current.base == config.base
-			&& current.quote == config.quote
-			&& current.tick_size == config.tick_size
-			&& current.lot_size == config.lot_size;
-		if !same_units {
-			return Err(MatcherError::MarketChanged(id));
-		}
+		check_update(id, &market.config, config)?;
+		let was_enabled = market.config.enabled;
 		market.config = *config;
-		if current.enabled && !config.enabled {
+		if was_enabled && !config.enabled {
 			return self.reject_stops_of(id, RejectReason::MarketDisabled);
 		}
 		Ok(Vec::new())

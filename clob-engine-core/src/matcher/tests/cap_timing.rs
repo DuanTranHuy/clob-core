@@ -1,6 +1,6 @@
 //! Timing of the open-order cap check, not a test of behaviour. Run it by hand:
 //!
-//! `cargo test --release -p clob-engine-core@0.3.0 cap_check_timing -- --ignored --nocapture`
+//! `cargo test --release --manifest-path clob-engine-core/Cargo.toml cap_check_timing -- --ignored --nocapture`
 
 use super::*;
 use std::time::Instant;

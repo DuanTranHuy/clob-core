@@ -15,10 +15,10 @@ impl Ledger {
 
 	/// Adds the credits to the free balances, takes the finished legs off the open ones, and
 	/// moves the group's watermark to `returns.last`. Then the released withdraw request, if it
-	/// still waits, is answered, or the next group is asked. `Input::Returns` does this too; call
-	/// it directly only for returns that belong to the record just applied, since it takes no seq.
-	/// An error leaves the ledger as it was.
-	pub fn receive(&mut self, returns: &Returns) -> Result<Step, LedgerError> {
+	/// still waits, is answered, or the next group is asked. `Input::Returns` does this too. It
+	/// takes no seq, so call it directly only for returns that belong to the record just applied,
+	/// as `Fused` does. An error leaves the ledger as it was.
+	pub(crate) fn receive(&mut self, returns: &Returns) -> Result<Step, LedgerError> {
 		let applied = self.applied(returns.from);
 		if returns.first <= applied {
 			return Err(LedgerError::StaleReturns {
@@ -78,8 +78,7 @@ impl Returns {
 	/// order given. `None` if they returned nothing, so there is nothing to journal.
 	///
 	/// The caller ends a run at the first record that returns a [`Return::Released`] and starts
-	/// the next run after it. A run with a second one is an error, as [`Ledger::receive`]
-	/// would refuse it.
+	/// the next run after it. A run with a second one is an error, as the ledger would refuse it.
 	pub fn from_run(
 		from: GroupId,
 		first: Seq,

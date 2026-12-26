@@ -16,10 +16,10 @@ pub use agents::AgentGrant;
 pub use chain::ChainCursor;
 pub use withdraw::{Payout, Waiting};
 
-use crate::{nonce::NonceWindow, Available, Input, Record, Routes};
+use crate::{nonce::NonceWindow, Available, Input, Record, Routes, MATCHER_GROUP};
 use clob_engine_core::{
-	hash::keccak256, AccountId, AgentId, BalanceError, EngineMode, GroupId, Message, Output,
-	Timestamp,
+	hash::keccak256, market::MarketFault, AccountId, AgentId, BalanceError, EngineMode, GroupId,
+	Message, Output, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
 use scale_codec::Encode;
@@ -30,8 +30,6 @@ use std::collections::BTreeMap;
 /// beside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerConfig {
-	/// This ledger's own group.
-	pub id: GroupId,
 	/// Which matcher group owns each market.
 	pub routes: Routes,
 	/// How many chain blocks a withdraw request waits for money that orders hold.
@@ -46,8 +44,7 @@ pub struct LedgerConfig {
 impl Default for LedgerConfig {
 	fn default() -> LedgerConfig {
 		LedgerConfig {
-			id: 0,
-			routes: Routes::single(1),
+			routes: Routes::single(MATCHER_GROUP),
 			withdraw_blocks: 20,
 			withdraw_answers: 64,
 		}
@@ -70,6 +67,15 @@ pub struct Step {
 	pub outputs: Vec<Output>,
 	/// Messages for the matchers, in sending order.
 	pub messages: Vec<Outbound>,
+}
+
+impl From<MarketFault> for LedgerError {
+	fn from(fault: MarketFault) -> LedgerError {
+		match fault {
+			MarketFault::Invalid(id) => LedgerError::InvalidMarket(id),
+			MarketFault::Changed(id) => LedgerError::MarketChanged(id),
+		}
+	}
 }
 
 /// A record the ledger cannot apply. Every variant means the journal disagrees with the
@@ -242,6 +248,11 @@ impl Ledger {
 		Ledger { config, ..self }
 	}
 
+	/// How it is set up.
+	pub fn config(&self) -> &LedgerConfig {
+		&self.config
+	}
+
 	/// Applies one record. `record.seq` must be `last_seq() + 1` (so the first record is 1)
 	/// and timestamps must not go backwards. An error leaves the ledger as it was.
 	pub fn apply(&mut self, record: &Record) -> Result<Step, LedgerError> {
@@ -355,6 +366,11 @@ impl Ledger {
 		self.treasury
 	}
 
+	/// The account that fees go to; `None` before `FeeAccountSet`.
+	pub fn fee_account(&self) -> Option<AccountId> {
+		self.fee_account
+	}
+
 	/// The free balance of `account` in `asset`; zero if none.
 	pub fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.available.get(account, asset)
@@ -368,6 +384,11 @@ impl Ledger {
 	/// The rules of market `id`, if listed.
 	pub fn market(&self, id: MarketId) -> Option<&MarketConfig> {
 		self.markets.get(&id)
+	}
+
+	/// The rules of every listed market, by id.
+	pub fn markets(&self) -> impl Iterator<Item = (MarketId, &MarketConfig)> {
+		self.markets.iter().map(|(id, config)| (*id, config))
 	}
 
 	/// The cursor of the last `ChainBlock` marker; `None` before the first.

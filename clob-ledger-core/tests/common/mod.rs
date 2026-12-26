@@ -62,8 +62,13 @@ pub struct Driver {
 impl Driver {
 	/// Treasury and fee account set; market 0 listed, crediting the treasury.
 	pub fn listed(base_credited: u128, quote_credited: u128) -> Self {
+		Self::capped(FillCap::default(), base_credited, quote_credited)
+	}
+
+	/// The same with another fill cap.
+	pub fn capped(fill_cap: FillCap, base_credited: u128, quote_credited: u128) -> Self {
 		let mut driver = Self {
-			fused: Fused::new(FillCap::default(), FeeInterval::default(), 20),
+			fused: Fused::new(fill_cap, FeeInterval::default(), 20),
 		};
 		driver.apply(Input::TreasurySet { account: TREASURY });
 		driver.apply(Input::FeeAccountSet { account: FEES });
