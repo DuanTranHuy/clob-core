@@ -1,4 +1,5 @@
 mod amend;
+mod amend_funds;
 mod band;
 mod cancel;
 mod cancel_all_timing;
@@ -11,13 +12,16 @@ mod markets;
 mod messages;
 mod open_counts;
 mod place;
+mod stops;
+mod stops_cancel;
+mod stops_lifecycle;
 mod stp;
 
 use super::{pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
 use crate::{
-	lock::{lock_of, order_funds, OrderFunds},
+	lock::{lock_of, order_funds, stop_lock, OrderFunds},
 	AccountId, Amend, Balance, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind,
-	Output, PlaceOrder, Return, Side, Signer, Source, TimeInForce, Timestamp,
+	Output, PlaceOrder, PlaceStop, Return, Side, Signer, Source, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::BTreeMap;
@@ -153,7 +157,7 @@ fn attached(matcher: &Matcher, input: &MatcherInput) -> Vec<Funds> {
 		return vec![];
 	};
 	match *message {
-		Message::Place { funds, .. } => vec![funds],
+		Message::Place { funds, .. } | Message::PlaceStop { funds, .. } => vec![funds],
 		Message::Amend { amend, base, quote } => {
 			let config = matcher.market(amend.market).expect("listed").config;
 			let of = |asset, amount| Funds { asset, amount };
@@ -222,12 +226,13 @@ impl Harness {
 		})?;
 		self.matcher.pool.assert_swept();
 		self.matcher.assert_open_counts();
+		self.matcher.assert_stop_indexes();
 		assert_eq!(self.matcher.legs, Default::default());
 		self.check_money(&before, &record, &applied.returns);
 		self.receive(&applied.returns);
 		assert_eq!(
 			self.legs, self.matcher.open_counts,
-			"the open legs are the resting orders"
+			"the open legs are the resting orders and the stops"
 		);
 		self.seq += 1;
 		self.now += 1;
@@ -388,6 +393,20 @@ impl Harness {
 	fn place(&mut self, order: PlaceOrder) -> Vec<Output> {
 		let funds = self.funds_of(&order);
 		self.send(order, funds).outputs
+	}
+
+	/// Sends `stop` with exactly `funds`, taken from the wallet.
+	fn send_stop(&mut self, stop: PlaceStop, funds: Funds) -> Applied {
+		self.take(stop.account, funds);
+		*self.legs.entry((stop.account, stop.market)).or_insert(0) += 1;
+		self.apply(message(self.seq + 1, Message::PlaceStop { stop, funds }))
+	}
+
+	/// Sends `stop` as the ledger would: with what it locks. The wallet must cover it.
+	fn place_stop(&mut self, stop: PlaceStop) -> Vec<Output> {
+		let config = self.matcher.market(stop.market).expect("listed").config;
+		let (asset, amount) = stop_lock(&config, &stop).expect("the lock fits");
+		self.send_stop(stop, Funds { asset, amount }).outputs
 	}
 
 	/// Sends `amend` with exactly these amounts, taken from the wallet.

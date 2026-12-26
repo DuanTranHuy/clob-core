@@ -8,7 +8,7 @@ mod tests;
 use crate::{Input, Ledger, LedgerConfig, LedgerError, Outbound, Record, Returns, Routes, Step};
 use clob_engine_core::{
 	hash::keccak256, AccountId, CancelAll, CancelOrder, FeeInterval, FillCap, GroupId, Matcher,
-	MatcherError, MatcherInput, MatcherRecord, Message, Output, Source, Timestamp,
+	MatcherError, MatcherInput, MatcherRecord, Message, OrderId, Output, Source, Stop, Timestamp,
 };
 use clob_primitives::{AssetKind, Root, Seq};
 use std::collections::BTreeMap;
@@ -22,9 +22,10 @@ pub const MATCHER_GROUP: GroupId = 1;
 /// records and alerts, and replaying the journal reproduces the same error at the same `seq`.
 ///
 /// After `ReturnsInJournal`, or a `Ledger` error for the record itself, the state is as it was.
-/// Any other error comes after the ledger applied the record. It means a corrupt journal, a
-/// bug, or an asset whose supply does not fit `u128` (see [`Matcher`]); the two halves may then
-/// disagree, so do not use the value again.
+/// Any other error comes after the ledger applied the record. It means a corrupt journal, a bug,
+/// an asset whose supply does not fit `u128` (see [`Matcher`]), or a fill that reaches the
+/// trigger of a stop, which is not supported yet; the two halves may then disagree, so do not
+/// use the value again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FusedError {
 	/// The ledger refused the record, or what the matcher returned for it.
@@ -112,8 +113,8 @@ impl Fused {
 		&self.matcher
 	}
 
-	/// Everything `account` owns of `asset`: free, held by open orders, and, for a fee account,
-	/// the fees not paid out yet. `None` on overflow.
+	/// Everything `account` owns of `asset`: free, held by open orders and stops, and, for a fee
+	/// account, the fees not paid out yet. `None` on overflow.
 	pub fn total(&self, account: &AccountId, asset: AssetKind) -> Option<u128> {
 		self.ledger
 			.available(account, asset)
@@ -142,6 +143,16 @@ impl Fused {
 	/// Keccak-256 of the ledger's state hash followed by the matcher's.
 	pub fn state_hash(&self) -> Root {
 		keccak256(&[self.ledger.state_hash(), self.matcher.state_hash()].concat())
+	}
+
+	/// Stop `id`, if it is still pending.
+	pub fn stop(&self, id: OrderId) -> Option<&Stop> {
+		self.matcher.stop(id)
+	}
+
+	/// Every pending stop, by id.
+	pub fn open_stops(&self) -> impl Iterator<Item = &Stop> {
+		self.matcher.open_stops()
 	}
 
 	/// The `CancelRejected` a `CancelOrder` record stamped `now` would answer, or `None` when it
@@ -198,7 +209,7 @@ fn forwarded(input: &Input) -> MatcherInput {
 		Input::MarketUpdated { id, config } => MatcherInput::MarketUpdated { id, config },
 		Input::ModeChanged { mode } => MatcherInput::ModeChanged { mode },
 		Input::FeeAccountSet { account } => MatcherInput::FeeAccountSet { account },
-		// Task 12 forwards it; until then the ledger refuses the record before this point.
+		// Not supported yet: the ledger refuses the record before this point.
 		Input::Unfrozen { .. } => MatcherInput::Advance,
 		// Only the ledger needs these. A user input gets here when the ledger answered it
 		// alone. Listed one by one, so that a new variant does not compile until it is placed.

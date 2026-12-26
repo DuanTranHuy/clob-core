@@ -35,6 +35,7 @@ fn counter_is_not_encoded() {
 		(m.last_seq, m.last_timestamp, m.mode, m.fee_account),
 		(&m.markets, &m.pool, &m.orders),
 		(&m.by_account, &m.by_nonce, &m.applied),
+		(&m.stops, &m.stops_by_trigger),
 	);
 	assert_eq!(m.encode(), fields.encode());
 }

@@ -199,8 +199,8 @@ pub struct Ledger {
 	available: Available,
 	nonces: BTreeMap<AccountId, NonceWindow>,
 	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
-	/// Orders sent to a matcher that it has not reported finished, per `(account, market)`.
-	/// Zero counts are not stored.
+	/// Orders and stops sent to a matcher that it has not reported finished, per
+	/// `(account, market)`. Zero counts are not stored.
 	open_legs: BTreeMap<(AccountId, MarketId), u32>,
 	/// The last matcher record whose returns are applied, per group.
 	applied: BTreeMap<GroupId, Seq>,
@@ -273,6 +273,7 @@ impl Ledger {
 				step.outputs = self.revoke_agent(record.timestamp, revoke);
 			}
 			Input::PlaceOrder(order) => step = self.place_order(record.timestamp, order)?,
+			Input::PlaceStop(stop) => step = self.place_stop(record.timestamp, stop)?,
 			Input::Amend(amend) => step = self.amend(record.timestamp, amend)?,
 			Input::CancelOrder(cancel) => step = self.cancel_order(record.timestamp, cancel),
 			Input::CancelAll(cancel) => step = self.cancel_all(record.timestamp, cancel),
@@ -284,8 +285,7 @@ impl Ledger {
 			Input::ChainBlock { .. }
 			| Input::WithdrawRejected { .. }
 			| Input::BatchSettled { .. } => {}
-			Input::PlaceStop(_)
-			| Input::RunTriggeredStop
+			Input::RunTriggeredStop
 			| Input::WithdrawRequested { .. }
 			| Input::Withdrawn { .. }
 			| Input::WithdrawFailed { .. }

@@ -1,83 +1,11 @@
-//! Cancelling stop orders: by id, by nonce, while queued, and through a cancel-all.
+//! Cancelling queued stop orders, one by one and through a cancel-all. The matcher's file of
+//! the same name covers pending ones.
 
 use super::{
 	stops::{cancel, funded, locked, placed, queue, stop},
 	*,
 };
-use crate::{Balance, CancelAll, CancelReason, CancelTarget, StopKind};
-
-#[test]
-fn cancel_stop_by_id_and_by_nonce_releases_lock() {
-	let mut h = funded();
-	let buy = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 2, 7),
-	);
-	let sell = placed(
-		&mut h,
-		stop(acct(1), Side::Sell, StopKind::Market, 45, 0, 2, 8),
-	);
-	// Another account, another market, and an unknown nonce find nothing.
-	for input in [
-		cancel(acct(2), 0, CancelTarget::Id(buy)),
-		cancel(acct(1), 1, CancelTarget::Id(buy)),
-		cancel(acct(2), 0, CancelTarget::Nonce(7)),
-		cancel(acct(1), 0, CancelTarget::Nonce(9)),
-	] {
-		let outputs = h.apply(input);
-		assert!(
-			matches!(
-				outputs.as_slice(),
-				[Output::CancelRejected { reason: None, .. }]
-			),
-			"{outputs:?}"
-		);
-	}
-	assert_eq!(h.engine.open_stops().count(), 2);
-	let outputs = h.apply(cancel(acct(1), 0, CancelTarget::Id(buy)));
-	assert_eq!(
-		outputs,
-		vec![Output::StopCancelled {
-			stop_id: buy,
-			account: acct(1),
-			market: 0,
-			reason: CancelReason::User
-		}]
-	);
-	assert_eq!(
-		h.engine.balance(&acct(1), QUOTE),
-		Balance {
-			available: 1_000_000,
-			locked: 0
-		}
-	);
-	let outputs = h.apply(cancel(acct(1), 0, CancelTarget::Nonce(8)));
-	assert_eq!(
-		outputs,
-		vec![Output::StopCancelled {
-			stop_id: sell,
-			account: acct(1),
-			market: 0,
-			reason: CancelReason::User
-		}]
-	);
-	assert_eq!(
-		h.engine.balance(&acct(1), BASE),
-		Balance {
-			available: 100_000,
-			locked: 0
-		}
-	);
-	assert_eq!(h.engine.open_stops().count(), 0);
-	assert!(h.engine.stops_by_trigger.is_empty());
-	assert!(h.engine.by_account.is_empty() && h.engine.by_nonce.is_empty());
-	// Gone: a second cancel finds nothing.
-	let outputs = h.apply(cancel(acct(1), 0, CancelTarget::Nonce(8)));
-	assert!(matches!(
-		outputs.as_slice(),
-		[Output::CancelRejected { .. }]
-	));
-}
+use crate::{CancelAll, CancelReason, CancelTarget, StopKind};
 
 #[test]
 fn cancel_removes_a_queued_stop() {

@@ -1,7 +1,7 @@
 //! Markets and the exchange mode, as the chain reports them.
 
 use super::{Matcher, MatcherError};
-use crate::{input::EngineMode, Book, Market};
+use crate::{input::EngineMode, Book, Market, Output, RejectReason};
 use clob_primitives::{MarketConfig, MarketId};
 
 impl Matcher {
@@ -30,12 +30,13 @@ impl Matcher {
 	}
 
 	/// Applies new fees, bands, limits, and the `enabled` flag. Resting orders stay; a
-	/// disabled market takes no new orders.
+	/// disabled market takes no new orders. Its stops could no longer run, so disabling a
+	/// market drops them as `StopRejected { MarketDisabled }`.
 	pub(super) fn market_updated(
 		&mut self,
 		id: MarketId,
 		config: &MarketConfig,
-	) -> Result<(), MatcherError> {
+	) -> Result<Vec<Output>, MatcherError> {
 		let market = self
 			.markets
 			.get_mut(&id)
@@ -52,7 +53,10 @@ impl Matcher {
 			return Err(MatcherError::MarketChanged(id));
 		}
 		market.config = *config;
-		Ok(())
+		if current.enabled && !config.enabled {
+			return self.reject_stops_of(id, RejectReason::MarketDisabled);
+		}
+		Ok(Vec::new())
 	}
 
 	/// Tracks the exchange mode. Once frozen, only a new epoch makes the matcher active

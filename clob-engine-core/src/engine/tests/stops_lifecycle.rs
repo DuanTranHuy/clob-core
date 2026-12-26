@@ -238,44 +238,6 @@ fn disabled_market_cancels_stops() {
 }
 
 #[test]
-fn disabling_one_market_leaves_the_others_stops() {
-	let mut h = funded();
-	h.apply(Input::MarketCreated {
-		id: 1,
-		config: config(),
-		initial_price_ticks: 50,
-		base_amount: 0,
-		quote_amount: 0,
-		base_credited: 0,
-		quote_credited: 0,
-	});
-	let here = placed(
-		&mut h,
-		stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 1),
-	);
-	let there = placed(
-		&mut h,
-		PlaceStop {
-			market: 1,
-			..stop(acct(1), Side::Buy, StopKind::Limit, 55, 56, 1, 2)
-		},
-	);
-	let outputs = h.apply(Input::MarketUpdated {
-		id: 1,
-		config: MarketConfig {
-			enabled: false,
-			..config()
-		},
-	});
-	assert!(matches!(
-		outputs.as_slice(),
-		[Output::StopRejected { stop_id, market: 1, .. }] if *stop_id == there
-	));
-	assert!(h.engine.stop(here).is_some());
-	assert_eq!(locked(&h, 1, QUOTE), h.engine.stop(here).unwrap().locked);
-}
-
-#[test]
 fn snapshot_roundtrip_keeps_stops_and_triggered() {
 	let mut h = funded();
 	let pending = placed(

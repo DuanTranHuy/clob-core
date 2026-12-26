@@ -5,7 +5,10 @@ pub mod ops;
 pub mod oracle;
 pub mod world;
 
-use clob_engine_core::{lock::lock_of, AccountId, FeeInterval, FillCap, Output};
+use clob_engine_core::{
+	lock::{lock_of, locked_asset},
+	AccountId, FeeInterval, FillCap, Output,
+};
 use clob_ledger_core::{Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use std::collections::BTreeMap;
@@ -81,7 +84,8 @@ impl Driver {
 	}
 }
 
-/// What the matcher holds for each account is exactly what the account's open orders lock.
+/// What the matcher holds for each account is exactly what the account's open orders and stops
+/// lock.
 pub fn assert_locks_match_orders(fused: &Fused) {
 	let matcher = fused.matcher();
 	let mut expected: BTreeMap<(AccountId, AssetKind), u128> = BTreeMap::new();
@@ -90,6 +94,11 @@ pub fn assert_locks_match_orders(fused: &Fused) {
 		let (asset, amount) =
 			lock_of(&config, order.side, order.price_ticks, order.remaining_lots).expect("fits");
 		*expected.entry((order.account, asset)).or_default() += amount;
+	}
+	for stop in matcher.open_stops() {
+		let config = matcher.market(stop.market).expect("market exists").config;
+		let asset = locked_asset(&config, stop.side);
+		*expected.entry((stop.account, asset)).or_default() += stop.locked;
 	}
 	let held: BTreeMap<_, _> = matcher
 		.locks()

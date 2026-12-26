@@ -2,6 +2,7 @@ mod agents;
 mod amend;
 mod cancel;
 mod place;
+mod stops;
 
 use super::{forwarded, only_message, Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 use crate::{Input, LedgerError, Outbound, Record, Returns};
@@ -174,6 +175,11 @@ impl Harness {
 			.matcher()
 			.open_orders()
 			.eq(idle.matcher().open_orders()));
+		assert!(self
+			.fused
+			.matcher()
+			.open_stops()
+			.eq(idle.matcher().open_stops()));
 	}
 
 	fn apply(&mut self, input: Input) -> Vec<Output> {
@@ -363,20 +369,7 @@ fn an_unsupported_input_is_refused_by_the_ledger() {
 	h.deposit(acct(1), QUOTE, 1_000);
 	h.place(limit(acct(1), Side::Buy, 50, 1, 1));
 	let who = acct(1);
-	let signer = Signer::Account;
 	let inputs = [
-		Input::PlaceStop(PlaceStop {
-			account: who,
-			market: 0,
-			side: Side::Buy,
-			kind: StopKind::Limit,
-			trigger_ticks: 52,
-			price_ticks: 52,
-			qty_lots: 1,
-			nonce: 2,
-			expiry: u64::MAX,
-			signer,
-		}),
 		Input::RunTriggeredStop,
 		Input::WithdrawRequested {
 			id: 0,

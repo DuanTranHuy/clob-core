@@ -8,6 +8,7 @@ use clob_primitives::AssetKind;
 use scale_codec::{Decode, Encode};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub struct Oracle {
 	engine: v02::Engine,
 }
@@ -35,6 +36,11 @@ impl Oracle {
 				Err(format!("{error:?}"))
 			}
 		}
+	}
+
+	/// Whether a fill reached the trigger of a stop, which now waits to run.
+	pub fn has_triggered(&self) -> bool {
+		self.engine.has_triggered()
 	}
 
 	/// `(available, locked)` of every non-zero balance.

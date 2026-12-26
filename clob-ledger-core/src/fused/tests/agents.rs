@@ -221,7 +221,7 @@ fn replay_determinism_with_agents() {
 	assert_ne!(a.fused.state_hash(), b.fused.state_hash());
 }
 
-/// Orders, amends, and cancel-alls; `ledger/tests/nonces.rs` covers the grant changes.
+/// Orders, stops, amends, and cancel-alls; `ledger/tests/nonces.rs` covers the grant changes.
 #[test]
 fn a_nonce_too_far_ahead_is_refused_and_not_used_up() {
 	let reason = |outputs: &[Output]| match outputs {
@@ -240,6 +240,18 @@ fn a_nonce_too_far_ahead_is_refused_and_not_used_up() {
 		let inputs = |nonce| {
 			[
 				Input::PlaceOrder(buy(nonce, signer)),
+				Input::PlaceStop(PlaceStop {
+					account: acct(1),
+					market: 0,
+					side: Side::Buy,
+					kind: StopKind::Limit,
+					trigger_ticks: 52,
+					price_ticks: 52,
+					qty_lots: 1,
+					nonce,
+					expiry: u64::MAX,
+					signer,
+				}),
 				Input::Amend(Amend {
 					account: acct(1),
 					market: 0,

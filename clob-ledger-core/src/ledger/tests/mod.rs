@@ -5,6 +5,7 @@ mod has_account;
 mod nonces;
 mod orders;
 mod returns;
+mod stops;
 
 use super::{Ledger, LedgerError, Step};
 use crate::{Input, Record};

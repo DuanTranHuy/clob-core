@@ -1,15 +1,22 @@
 //! The ledger and the matcher joined, against the published engine 0.2.1. Any difference
-//! outside the one `common/ops.rs` excludes is a bug in the split.
+//! outside the one `common/ops.rs` excludes, and the one `same_answer` accepts, is a bug in the
+//! split.
 
 mod common;
 
-use clob_engine_core::{AccountId, FeeInterval, FillCap, Output, Signer};
+use clob_engine_core::{
+	AccountId, FeeInterval, FillCap, Output, PlaceStop, RejectReason, Side, Signer, StopKind,
+};
 use clob_ledger_core::{Fused, FusedError, Input, Record, RevokeAgent};
-use clob_primitives::{AssetKind, MarketId};
+use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use common::{
-	acct, assert_locks_match_orders,
-	ops::{accounts, amend_case, any_case, prompt_fee_amend_case, prompt_fee_case, Case, MARKETS},
+	acct, assert_locks_match_orders, config, market_created,
+	ops::{
+		accounts, amend_case, any_case, prompt_fee_amend_case, prompt_fee_case,
+		prompt_fee_stop_case, stop_case, Case, MARKETS,
+	},
 	oracle::Oracle,
+	FEES, QUOTE, TREASURY,
 };
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -74,7 +81,39 @@ fn check_prediction(
 	prop_assert!(after.balances().eq(idle.balances()), "{:?}", record);
 	let (ours, theirs) = (after.matcher().open_orders(), idle.matcher().open_orders());
 	prop_assert!(ours.eq(theirs), "{:?}", record);
+	prop_assert!(after.open_stops().eq(idle.open_stops()), "{:?}", record);
 	Ok(())
+}
+
+/// An answer that refuses `stop` for `reason`.
+fn refusal(stop: &PlaceStop, reason: RejectReason) -> Result<String, String> {
+	let refused = Output::OrderRejected {
+		account: stop.account,
+		nonce: stop.nonce,
+		reason,
+	};
+	Ok(format!("{:?}", [refused]))
+}
+
+/// Whether the split's answer to `record` is right, given 0.2.1's. They must be equal, but for
+/// a stop that fails the trigger or the cap check and also the lock or the funds check: 0.2.1
+/// names the first and the split the second, since its ledger checks the lock before the
+/// matcher sees the stop.
+fn same_answer(
+	record: &Record,
+	ours: &Result<String, String>,
+	theirs: &Result<String, String>,
+) -> bool {
+	use RejectReason::{InsufficientBalance, Overflow, StopWouldTrigger, TooManyOpenOrders};
+	let Input::PlaceStop(stop) = &record.input else {
+		return ours == theirs;
+	};
+	let is_any = |answer: &Result<String, String>, reasons: [RejectReason; 2]| {
+		reasons.map(|reason| refusal(stop, reason)).contains(answer)
+	};
+	ours == theirs
+		|| is_any(theirs, [StopWouldTrigger, TooManyOpenOrders])
+			&& is_any(ours, [InsufficientBalance, Overflow])
 }
 
 /// Applies `record`. A refusal must come from the ledger and change nothing, and the answer to
@@ -100,7 +139,14 @@ fn compare(case: &Case, also: impl Fn(&Balances, &Balances) -> bool) -> Result<(
 	let mut oracle = Oracle::new(case.fill_cap);
 	case.play(|record| {
 		let answer = apply(&mut fused, record)?;
-		prop_assert_eq!(&answer, &oracle.apply(record), "{:?}", record);
+		let expected = oracle.apply(record);
+		prop_assert!(
+			same_answer(record, &answer, &expected),
+			"ours: {:?}\n0.2.1: {:?}\n{:?}",
+			answer,
+			expected,
+			record
+		);
 		let (ours, theirs) = (balances(&fused), oracle.balances());
 		// Neither side lists a zero, so equal keys are every key either side knows.
 		prop_assert!(
@@ -146,6 +192,76 @@ fn each_record(
 	})
 }
 
+/// The one difference for stops, with both answers: `same_answer` accepts these pairs.
+#[test]
+fn a_stop_with_two_faults_names_the_other_one() {
+	use RejectReason::{InsufficientBalance, Overflow, StopWouldTrigger, TooManyOpenOrders};
+	let mut fused = Fused::new(FillCap::default(), FeeInterval::default(), 20);
+	let mut oracle = Oracle::new(FillCap::default().get());
+	let mut both = |input: Input| {
+		let seq = fused.ledger().last_seq() + 1;
+		let record = Record {
+			seq,
+			timestamp: 1_000 + seq,
+			input,
+		};
+		let ours = fused.apply(&record).map(|outputs| format!("{outputs:?}"));
+		let ours = ours.map_err(|error| format!("{error:?}"));
+		let theirs = oracle.apply(&record);
+		assert!(same_answer(&record, &ours, &theirs), "{record:?}");
+		(ours, theirs)
+	};
+	let rules = MarketConfig {
+		max_open_orders: 1,
+		..config()
+	};
+	for input in [
+		Input::TreasurySet { account: TREASURY },
+		Input::FeeAccountSet { account: FEES },
+		market_created(0, 0),
+		Input::MarketUpdated {
+			id: 0,
+			config: rules,
+		},
+		Input::Deposited {
+			who: acct(1),
+			asset: QUOTE,
+			amount: 1_000,
+		},
+	] {
+		assert!(both(input).0.is_ok());
+	}
+	let stop = |trigger_ticks, qty_lots, nonce| PlaceStop {
+		account: acct(1),
+		market: 0,
+		side: Side::Buy,
+		kind: StopKind::Limit,
+		trigger_ticks,
+		price_ticks: if qty_lots == u64::MAX { u64::MAX } else { 60 },
+		qty_lots,
+		nonce,
+		expiry: u64::MAX,
+		signer: Signer::Account,
+	};
+	let mut check = |stop: PlaceStop, v02, split| {
+		let expected = (refusal(&stop, split), refusal(&stop, v02));
+		assert_eq!(both(Input::PlaceStop(stop)), expected, "{stop:?}");
+	};
+	// The market is at 50, so these would trigger at once. One lot locks 600 of the 1,000.
+	check(stop(50, 1, 1), StopWouldTrigger, StopWouldTrigger);
+	check(stop(50, 2, 2), StopWouldTrigger, InsufficientBalance);
+	check(stop(50, u64::MAX, 3), StopWouldTrigger, Overflow);
+	// Another stop takes the only slot and leaves 400.
+	let first = both(Input::PlaceStop(stop(60, 1, 4)));
+	assert!(first.0.is_ok_and(|outputs| outputs.contains("StopPlaced")));
+	let mut check = |stop: PlaceStop, v02, split| {
+		let expected = (refusal(&stop, split), refusal(&stop, v02));
+		assert_eq!(both(Input::PlaceStop(stop)), expected, "{stop:?}");
+	};
+	check(stop(60, 1, 5), TooManyOpenOrders, InsufficientBalance);
+	check(stop(60, u64::MAX, 6), TooManyOpenOrders, Overflow);
+}
+
 proptest! {
 	#![proptest_config(ProptestConfig::with_cases(CASES))]
 
@@ -167,16 +283,28 @@ proptest! {
 		compare(&prompt, |ours, theirs| ours == theirs)?;
 	}
 
+	/// Stops wait, are cancelled, and go when their market is disabled. No trade reaches one.
+	#[test]
+	fn fused_matches_v02_with_stop_placement(
+		case in stop_case(),
+		prompt in prompt_fee_stop_case(),
+	) {
+		compare(&case, |_, _| true)?;
+		compare(&prompt, |ours, theirs| ours == theirs)?;
+	}
+
 	#[test]
 	fn legs_equal_the_matchers_open_count(case in any_case()) {
 		each_record(&case, |fused, record| {
-			let mut resting: BTreeMap<(AccountId, MarketId), u32> = BTreeMap::new();
-			for order in fused.matcher().open_orders() {
-				*resting.entry((order.account, order.market)).or_default() += 1;
+			let mut waiting: BTreeMap<(AccountId, MarketId), u32> = BTreeMap::new();
+			let orders = fused.matcher().open_orders().map(|order| (order.account, order.market));
+			let stops = fused.open_stops().map(|stop| (stop.account, stop.market));
+			for key in orders.chain(stops) {
+				*waiting.entry(key).or_default() += 1;
 			}
 			for account in accounts() {
 				for market in 0..MARKETS {
-					let open = resting.remove(&(account, market)).unwrap_or(0);
+					let open = waiting.remove(&(account, market)).unwrap_or(0);
 					prop_assert_eq!(
 						fused.ledger().open_legs(&account, market),
 						open,
@@ -187,12 +315,12 @@ proptest! {
 					);
 				}
 			}
-			prop_assert!(resting.is_empty(), "orders of nobody: {:?}", resting);
+			prop_assert!(waiting.is_empty(), "orders of nobody: {:?}", waiting);
 			Ok(())
 		})?;
 	}
 
-	/// The matcher holds only what orders lock and the fees that wait: that and the free
+	/// The matcher holds only what orders and stops lock and the fees that wait: that and the free
 	/// balances add up to all the money that ever came in.
 	#[test]
 	fn nothing_free_stays_in_the_matcher(case in any_case()) {

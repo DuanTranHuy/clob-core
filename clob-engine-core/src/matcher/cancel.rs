@@ -1,12 +1,15 @@
-//! `Message::Cancel` and `Message::CancelAll`, and cancelling orders on the matcher's own
-//! initiative. The ledger already checked the signer and the nonce.
+//! `Message::Cancel` and `Message::CancelAll`, and cancelling orders and stops on the matcher's
+//! own initiative. The ledger already checked the signer and the nonce.
 
 use super::{Matcher, MatcherError};
-use crate::{lock::lock_of, CancelAll, CancelOrder, CancelReason, CancelTarget, OrderId, Output};
+use crate::{
+	lock::lock_of, AccountId, CancelAll, CancelOrder, CancelReason, CancelTarget, OrderId, Output,
+};
+use clob_primitives::MarketId;
 
 impl Matcher {
-	/// Cancels the targeted order if it is open, owned by the account, and in the market.
-	/// Anything else is a `CancelRejected` that reveals nothing about other accounts.
+	/// Cancels the targeted order or stop if it is open, owned by the account, and in the
+	/// market. Anything else is a `CancelRejected` that reveals nothing about other accounts.
 	pub(super) fn cancel(&mut self, cancel: &CancelOrder) -> Result<Vec<Output>, MatcherError> {
 		let output = match self.cancel_target(cancel) {
 			Some(id) => self.cancel_open(id, CancelReason::User)?,
@@ -19,7 +22,7 @@ impl Matcher {
 		Ok(vec![output])
 	}
 
-	/// The open order that `cancel` names by its id or by the nonce it was placed with.
+	/// The open order or stop that `cancel` names by its id or by the nonce it was placed with.
 	/// `None` if it is not open, not the account's, or not in the market: a
 	/// [`Message::Cancel`](crate::Message::Cancel) would answer `CancelRejected`. Reads
 	/// neither the signer nor a clock.
@@ -28,16 +31,24 @@ impl Matcher {
 			CancelTarget::Id(id) => id,
 			CancelTarget::Nonce(nonce) => *self.by_nonce.get(&(cancel.account, nonce))?,
 		};
-		let order = self.orders.get(&id)?;
-		(order.account == cancel.account && order.market == cancel.market).then_some(id)
+		(self.owner_and_market(id)? == (cancel.account, cancel.market)).then_some(id)
 	}
 
-	/// Cancels every open order of the account in scope, in ascending id, then summarises. It
-	/// is one record and one step: nothing of another account's lands between two of its
-	/// cancels, so no order it covers can trade first and none placed after it is touched.
-	/// Each cancel costs a handful of map operations, wherever the order rests, so the step is
-	/// linear in what the account has open, which `max_open_orders` bounds per market
-	/// (`tests/cancel_all_timing.rs` measures it).
+	/// The account and the market of the resting order or stop `id`. The account and nonce
+	/// indexes hold both kinds.
+	fn owner_and_market(&self, id: OrderId) -> Option<(AccountId, MarketId)> {
+		if let Some(order) = self.orders.get(&id) {
+			return Some((order.account, order.market));
+		}
+		self.stops.get(&id).map(|stop| (stop.account, stop.market))
+	}
+
+	/// Cancels every open order and stop of the account in scope, in ascending id, then
+	/// summarises; `count` covers both. It is one record and one step: nothing of another
+	/// account's lands between two of its cancels, so no order it covers can trade first and
+	/// none placed after it is touched. Each cancel costs a handful of map operations, wherever
+	/// the order rests or the stop waits, so the step is linear in what the account has open,
+	/// which `max_open_orders` bounds per market (`tests/cancel_all_timing.rs` measures it).
 	///
 	/// An empty scope is a `CancelledAll` with `count = 0`. Allowed in every mode, like
 	/// `cancel`.
@@ -49,11 +60,9 @@ impl Matcher {
 			.by_account
 			.range((cancel.account, OrderId::MIN)..=(cancel.account, OrderId::MAX))
 		{
-			let market = self
-				.orders
-				.get(id)
-				.ok_or(MatcherError::BookCorrupt(*id))?
-				.market;
+			let (_, market) = self
+				.owner_and_market(*id)
+				.ok_or(MatcherError::BookCorrupt(*id))?;
 			if cancel.market.is_none_or(|scope| scope == market) {
 				ids.push(*id);
 			}
@@ -77,7 +86,11 @@ impl Matcher {
 		id: OrderId,
 		reason: CancelReason,
 	) -> Result<Output, MatcherError> {
-		self.cancel_order(id, reason)
+		if self.orders.contains_key(&id) {
+			self.cancel_order(id, reason)
+		} else {
+			self.cancel_stop(id, reason)
+		}
 	}
 
 	/// Takes an open order off the book and unlocks what it still locked.

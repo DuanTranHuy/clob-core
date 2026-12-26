@@ -6,7 +6,7 @@ use crate::{
 
 const DAY_MS: u64 = 86_400_000;
 
-pub(super) fn agent(n: u8) -> AgentId {
+fn agent(n: u8) -> AgentId {
 	[n; 32]
 }
 
@@ -15,25 +15,7 @@ fn key(n: u8) -> AgentKey {
 	[n; 65]
 }
 
-/// Approves `agent_id` for `account` with nonce `nonce`, valid for `ttl` ms from the record.
-pub(super) fn approve(
-	h: &Harness,
-	account: AccountId,
-	agent_id: AgentId,
-	ttl: u64,
-	nonce: u64,
-) -> Input {
-	Input::ApproveAgent(ApproveAgent {
-		account,
-		key_type: 1,
-		agent_id,
-		expiry: h.now + ttl,
-		nonce,
-		agent_key: key(agent_id[0]),
-	})
-}
-
-pub(super) fn revoke(account: AccountId, agent_id: AgentId, nonce: u64, signer: Signer) -> Input {
+fn revoke(account: AccountId, agent_id: AgentId, nonce: u64, signer: Signer) -> Input {
 	Input::RevokeAgent(RevokeAgent {
 		account,
 		agent_id,

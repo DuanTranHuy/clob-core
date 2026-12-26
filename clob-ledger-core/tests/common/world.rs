@@ -3,15 +3,24 @@
 use super::{
 	acct,
 	ops::{market_config, Case, Change, Fault, NoncePick, Op, DAY_MS, FULL, HOUR_MS, TRADERS},
+	oracle::Oracle,
 	FEES,
 };
 use clob_engine_core::{
-	AccountId, AgentId, Amend, CancelAll, CancelOrder, CancelTarget, OrderKind, PlaceOrder, Side,
-	Signer, TimeInForce, Timestamp,
+	AccountId, AgentId, Amend, CancelAll, CancelOrder, CancelTarget, OrderKind, PlaceOrder,
+	PlaceStop, Side, Signer, TimeInForce, Timestamp,
 };
 use clob_ledger_core::{ApproveAgent, Input, Record, RevokeAgent};
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::BTreeMap;
+
+/// Whether a stop, or an order whose kind and time in force let it rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+	Rests,
+	NeverRests,
+	Stop,
+}
 
 struct Sent {
 	id: Seq,
@@ -21,8 +30,7 @@ struct Sent {
 	side: Side,
 	price: u64,
 	qty: u64,
-	/// Whether its kind and its time in force let it rest.
-	can_rest: bool,
+	kind: Kind,
 }
 
 /// A record before it has its seq and its timestamp.
@@ -51,6 +59,8 @@ struct World {
 	sent: Vec<Sent>,
 	markers: bool,
 	block: u32,
+	/// 0.2.1 on the journal so far, to see which stops wait and what trades.
+	model: Oracle,
 }
 
 impl World {
@@ -66,6 +76,19 @@ impl World {
 		};
 		named.push(nonce);
 		nonce
+	}
+
+	/// Whether `record` would trade through the trigger of a waiting stop. It joins the model
+	/// unless it does.
+	fn triggers_a_stop(&mut self, record: &Record) -> bool {
+		let mut next = self.model.clone();
+		// A refused record changes nothing, here as in the journal.
+		let _ = next.apply(record);
+		if next.has_triggered() {
+			return true;
+		}
+		self.model = next;
+		false
 	}
 
 	fn marker(&mut self, inputs: u32) -> Draft {
@@ -109,13 +132,33 @@ impl World {
 					signer: signer(place.agent),
 				})
 			}
+			Op::PlaceStop(stop) => {
+				let account = acct(stop.account);
+				Input::PlaceStop(PlaceStop {
+					account,
+					market: stop.market,
+					side: stop.side,
+					kind: stop.kind,
+					trigger_ticks: stop.trigger,
+					price_ticks: stop.price,
+					qty_lots: stop.qty,
+					nonce: self.nonce(account, stop.nonce),
+					expiry: stop.ttl.map_or(u64::MAX, |ttl| self.now + ttl),
+					signer: signer(stop.agent),
+				})
+			}
 			Op::Amend(amend) => {
-				let could_rest = || self.sent.iter().rev().filter(|order| order.can_rest);
-				// Before the first such order there is nothing to name.
+				let kind = if amend.a_stop {
+					Kind::Stop
+				} else {
+					Kind::Rests
+				};
+				let candidates = || self.sent.iter().rev().filter(|sent| sent.kind == kind);
+				// Before the first of them there is nothing to name.
 				let Some(order) = amend
 					.back
-					.checked_rem(could_rest().count())
-					.and_then(|back| could_rest().nth(back))
+					.checked_rem(candidates().count())
+					.and_then(|back| candidates().nth(back))
 				else {
 					return vec![];
 				};
@@ -361,6 +404,7 @@ impl Case {
 			sent: Vec::new(),
 			markers: self.markers,
 			block: 0,
+			model: Oracle::new(self.fill_cap),
 		};
 		for input in self.setup() {
 			let drafts = if input.is_chain() {
@@ -393,9 +437,27 @@ impl Case {
 			timestamp: world.now.saturating_sub(draft.ms_back),
 			input: draft.input,
 		};
+		// Running a triggered stop is not supported yet, so such a record never comes.
+		if world.triggers_a_stop(&record) {
+			return Ok(());
+		}
 		if apply(&record)? {
 			world.last_seq = record.seq;
+			if let Input::PlaceStop(stop) = &record.input {
+				world.sent.push(Sent {
+					id: record.seq,
+					account: stop.account,
+					market: stop.market,
+					nonce: stop.nonce,
+					side: stop.side,
+					price: stop.price_ticks,
+					qty: stop.qty_lots,
+					kind: Kind::Stop,
+				});
+			}
 			if let Input::PlaceOrder(order) = &record.input {
+				let can_rest = order.kind == OrderKind::Limit
+					&& matches!(order.tif, TimeInForce::Gtc | TimeInForce::PostOnly);
 				world.sent.push(Sent {
 					id: record.seq,
 					account: order.account,
@@ -404,8 +466,11 @@ impl Case {
 					side: order.side,
 					price: order.price_ticks,
 					qty: order.qty_lots,
-					can_rest: order.kind == OrderKind::Limit
-						&& matches!(order.tif, TimeInForce::Gtc | TimeInForce::PostOnly),
+					kind: if can_rest {
+						Kind::Rests
+					} else {
+						Kind::NeverRests
+					},
 				});
 			}
 		}

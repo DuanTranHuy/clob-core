@@ -1,7 +1,7 @@
 //! What a message does to the matcher's money, legs, and watermarks.
 
 use super::*;
-use crate::{input::EngineMode, BalanceError, CancelReason, PlaceStop, RejectReason, StopKind};
+use crate::{input::EngineMode, BalanceError, CancelReason, RejectReason};
 use proptest::prelude::*;
 
 fn place(h: &mut Harness, order: PlaceOrder) -> Applied {
@@ -363,42 +363,19 @@ fn records_must_follow_in_seq_and_time() {
 }
 
 #[test]
-fn other_messages_are_unsupported() {
+fn a_release_is_unsupported() {
 	let mut h = funded();
-	let (account, signer) = (acct(1), Signer::Account);
-	let stop = PlaceStop {
-		account,
-		market: 0,
-		side: Side::Sell,
-		kind: StopKind::Limit,
-		trigger_ticks: 40,
-		price_ticks: 40,
-		qty_lots: 1,
-		nonce: 1,
-		expiry: u64::MAX,
-		signer,
-	};
 	let seq = h.next_seq();
-	for unsupported in [
-		Message::PlaceStop {
-			stop,
-			funds: Funds {
-				asset: BASE,
-				amount: 100,
-			},
-		},
-		Message::ReleaseFor {
-			withdraw_id: 1,
-			account,
-			asset: BASE,
-			need: 1,
-		},
-	] {
-		assert_eq!(
-			h.try_apply(message(seq, unsupported)),
-			Err(MatcherError::Unsupported(seq))
-		);
-	}
+	let release = Message::ReleaseFor {
+		withdraw_id: 1,
+		account: acct(1),
+		asset: BASE,
+		need: 1,
+	};
+	assert_eq!(
+		h.try_apply(message(seq, release)),
+		Err(MatcherError::Unsupported(seq))
+	);
 }
 
 /// Funds the matcher could not add up are refused before anything moves. Checked later, they

@@ -7,7 +7,6 @@ mod chain;
 mod frozen;
 mod has_account;
 mod huge_tick;
-mod nonces;
 mod open_counts;
 mod stops;
 mod stops_cancel;

@@ -1,11 +1,14 @@
-//! `PlaceOrder`, `Amend`, `CancelOrder`, and `CancelAll`: the ledger's half of the checks, the
-//! debit, and the message that carries the funds. Checks that need the book are the matcher's.
+//! `PlaceOrder`, `PlaceStop`, `Amend`, `CancelOrder`, and `CancelAll`: the ledger's half of the
+//! checks, the debit, and the message that carries the funds. Checks that need the book are the
+//! matcher's.
 
 use super::{Ledger, LedgerError, Outbound, Step};
 use clob_engine_core::{
-	lock::{lock_of, order_funds, order_is_well_formed, OrderFunds},
+	lock::{
+		lock_of, order_funds, order_is_well_formed, stop_is_well_formed, stop_lock, OrderFunds,
+	},
 	AccountId, Amend, CancelAll, CancelOrder, CancelTarget, EngineMode, Funds, Message, Output,
-	PlaceOrder, RejectReason, Side, Signer, Timestamp,
+	PlaceOrder, PlaceStop, RejectReason, Side, Signer, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use std::collections::BTreeSet;
@@ -18,10 +21,11 @@ fn answer(output: Output) -> Step {
 	}
 }
 
-fn order_rejected(order: &PlaceOrder, reason: RejectReason) -> Step {
+/// The answer to an order or a stop that is refused here.
+fn order_rejected(account: AccountId, nonce: u64, reason: RejectReason) -> Step {
 	answer(Output::OrderRejected {
-		account: order.account,
-		nonce: order.nonce,
+		account,
+		nonce,
 		reason,
 	})
 }
@@ -34,6 +38,10 @@ fn order_rejected(order: &PlaceOrder, reason: RejectReason) -> Step {
 /// could not change its answer, and with less attached there was no more to give, so it answers
 /// as if it saw the whole free balance. A lock that does not fit `u128` may be on the side the
 /// order is not on, so it is not refused here.
+///
+/// One case is different: when the free balance plus the old lock exceeds `u128::MAX`, engine
+/// 0.2.1 answers `Overflow`, and here the amend may pass. The supply rule on
+/// [`Matcher`](clob_engine_core::Matcher), that an asset's whole supply fits `u128`, excludes it.
 pub(crate) fn amend_funds(
 	config: &MarketConfig,
 	amend: &Amend,
@@ -48,8 +56,8 @@ pub(crate) fn amend_funds(
 }
 
 impl Ledger {
-	/// How many orders of `account` in `market` were sent to the matcher and are not reported
-	/// finished yet.
+	/// How many orders and stops of `account` in `market` were sent to the matcher and are not
+	/// reported finished yet.
 	pub fn open_legs(&self, account: &AccountId, market: MarketId) -> u32 {
 		self.open_legs
 			.get(&(*account, market))
@@ -101,32 +109,75 @@ impl Ledger {
 			.check_signer(&order.account, &order.signer, now)
 			.and_then(|()| self.check_nonce(&order.account, &order.signer, order.nonce, now));
 		if let Err(reason) = signed {
-			return Ok(order_rejected(order, reason));
+			return Ok(order_rejected(order.account, order.nonce, reason));
 		}
-		let funds = match self.funds_for(now, order) {
-			Ok(funds) => funds,
+		match self.funds_for(now, order) {
+			Ok(funds) => {
+				let message = Message::Place {
+					order: *order,
+					funds,
+				};
+				self.open_leg(order.account, order.market, order.nonce, funds, message)
+			}
 			Err(reason) => {
 				self.spend_nonce(&order.account, order.nonce);
-				return Ok(order_rejected(order, reason));
+				Ok(order_rejected(order.account, order.nonce, reason))
 			}
-		};
+		}
+	}
+
+	/// Debits what `stop` locks, counts an open leg, and sends the stop with its funds to the
+	/// market's group. The signer check and the nonce work as in `place_order`.
+	///
+	/// Whether the stop would trigger at once, and whether the account has a slot left, only the
+	/// matcher can tell. So a stop that fails one of those checks and also the lock or the funds
+	/// check is answered with the latter.
+	pub(super) fn place_stop(
+		&mut self,
+		now: Timestamp,
+		stop: &PlaceStop,
+	) -> Result<Step, LedgerError> {
+		let signed = self
+			.check_signer(&stop.account, &stop.signer, now)
+			.and_then(|()| self.check_nonce(&stop.account, &stop.signer, stop.nonce, now));
+		if let Err(reason) = signed {
+			return Ok(order_rejected(stop.account, stop.nonce, reason));
+		}
+		match self.funds_for_stop(now, stop) {
+			Ok(funds) => {
+				let message = Message::PlaceStop { stop: *stop, funds };
+				self.open_leg(stop.account, stop.market, stop.nonce, funds, message)
+			}
+			Err(reason) => {
+				self.spend_nonce(&stop.account, stop.nonce);
+				Ok(order_rejected(stop.account, stop.nonce, reason))
+			}
+		}
+	}
+
+	/// Debits `funds`, spends the nonce, counts an open leg, and sends `message` to the market's
+	/// group.
+	fn open_leg(
+		&mut self,
+		account: AccountId,
+		market: MarketId,
+		nonce: u64,
+		funds: Funds,
+		message: Message,
+	) -> Result<Step, LedgerError> {
 		// Whatever can fail runs before the first change.
 		let legs = self
-			.open_legs(&order.account, order.market)
+			.open_legs(&account, market)
 			.checked_add(1)
 			.ok_or(LedgerError::Overflow)?;
-		self.available
-			.debit(&order.account, funds.asset, funds.amount)?;
-		self.spend_nonce(&order.account, order.nonce);
-		self.open_legs.insert((order.account, order.market), legs);
+		self.available.debit(&account, funds.asset, funds.amount)?;
+		self.spend_nonce(&account, nonce);
+		self.open_legs.insert((account, market), legs);
 		Ok(Step {
 			outputs: Vec::new(),
 			messages: vec![Outbound {
-				to: self.config.routes.group_of(order.market),
-				message: Message::Place {
-					order: *order,
-					funds,
-				},
+				to: self.config.routes.group_of(market),
+				message,
 			}],
 		})
 	}
@@ -236,6 +287,19 @@ impl Ledger {
 			return Err(RejectReason::InsufficientBalance);
 		}
 		Ok(funds)
+	}
+
+	/// The funds to debit for `stop`, or the first check it fails.
+	fn funds_for_stop(&self, now: Timestamp, stop: &PlaceStop) -> Result<Funds, RejectReason> {
+		let config = self.tradable(now, stop.expiry, stop.market)?;
+		if !stop_is_well_formed(config, stop) {
+			return Err(RejectReason::InvalidOrder);
+		}
+		let (asset, amount) = stop_lock(config, stop).ok_or(RejectReason::Overflow)?;
+		if self.available.get(&stop.account, asset) < amount {
+			return Err(RejectReason::InsufficientBalance);
+		}
+		Ok(Funds { asset, amount })
 	}
 
 	/// Sends the cancel to the market's group if the account has an open leg there. Without one

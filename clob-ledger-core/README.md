@@ -5,8 +5,9 @@ events of the chain that holds the money. Matching is the job of
 [`clob-engine-core`](../clob-engine-core).
 
 **Not released yet.** The name and the API may still change. For now it applies chain inputs
-without withdrawals, agent approvals and revocations, orders, amends, cancels, and what a matcher
-returns; every other input is an error.
+without withdrawals, agent approvals and revocations, orders, stops, amends, cancels, and what a
+matcher returns; every other input is an error. A trade that reaches the trigger of a waiting stop
+is an error too.
 
 `Ledger` alone matches nothing. `Fused` joins it with the matcher in one process, on one journal.
 

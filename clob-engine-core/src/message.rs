@@ -39,10 +39,15 @@ pub enum Message {
 	PlaceStop {
 		/// The stop.
 		stop: PlaceStop,
-		/// What it locks.
+		/// What pays for its lock.
 		funds: Funds,
 	},
 	/// Changes a resting order, with funds in case the new lock is larger.
+	///
+	/// The matcher must already list the market. The message does not name the assets of its
+	/// funds, so a matcher that does not know the market could not refund them: it answers with
+	/// the fatal [`MatcherError::UnknownMarket`](crate::MatcherError::UnknownMarket), not with a
+	/// rejection. `Place` and `PlaceStop` have no such condition.
 	Amend {
 		/// The amend.
 		amend: Amend,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ChainCursor, LedgerConfig, Returns, Routes};
-use clob_engine_core::{BalanceError, EngineMode, PlaceStop, StopKind};
+use clob_engine_core::{BalanceError, EngineMode};
 
 fn treasury_set(seq: Seq, timestamp: Timestamp) -> Record {
 	Record {
@@ -369,20 +369,7 @@ fn withdraw_rejected_and_batch_settled_only_move_the_cursor() {
 #[test]
 fn an_unhandled_input_is_unsupported() {
 	let who = acct(1);
-	let signer = Signer::Account;
 	let inputs = [
-		Input::PlaceStop(PlaceStop {
-			account: who,
-			market: 0,
-			side: Side::Buy,
-			kind: StopKind::Limit,
-			trigger_ticks: 51,
-			price_ticks: 52,
-			qty_lots: 1,
-			nonce: 1,
-			expiry: u64::MAX,
-			signer,
-		}),
 		Input::RunTriggeredStop,
 		Input::WithdrawRequested {
 			id: 0,

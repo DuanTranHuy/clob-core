@@ -5,10 +5,13 @@
 //!
 //! The fee accounts ([`FEES`] and [`OTHER_FEES`]) never sign anything. The split pays fees out
 //! once per interval, so a fee account that trades could spend less than in 0.2.1. That
-//! difference is by design, so it is excluded here, and nothing else is.
+//! difference is by design, so it is excluded here.
+//!
+//! A trade that reaches the trigger of a waiting stop is not supported yet, so `World` leaves the
+//! order or amend that would make it out of the journal.
 
 use super::{acct, config, FEES};
-use clob_engine_core::{AccountId, EngineMode, OrderKind, Side, TimeInForce};
+use clob_engine_core::{AccountId, EngineMode, OrderKind, Side, StopKind, TimeInForce};
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use proptest::{collection::vec, prelude::*, sample::select};
 
@@ -68,6 +71,21 @@ pub struct Place {
 	pub(super) agent: Option<u8>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Stopping {
+	pub(super) account: u8,
+	pub(super) market: MarketId,
+	pub(super) side: Side,
+	pub(super) kind: StopKind,
+	pub(super) trigger: u64,
+	pub(super) price: u64,
+	pub(super) qty: u64,
+	pub(super) nonce: NoncePick,
+	/// As in [`Place`].
+	pub(super) ttl: Option<u64>,
+	pub(super) agent: Option<u8>,
+}
+
 /// What an amend asks for.
 #[derive(Clone, Copy, Debug)]
 pub enum Change {
@@ -88,6 +106,8 @@ pub struct Amending {
 	/// Counted back (modulo) from the last order sent that may rest: the older an order, the
 	/// likelier it is gone.
 	pub(super) back: usize,
+	/// Names a stop, which no amend may change, instead of an order.
+	pub(super) a_stop: bool,
 	/// As this account instead of the owner.
 	pub(super) stranger: Option<u8>,
 	pub(super) wrong_market: bool,
@@ -121,8 +141,9 @@ pub enum Fault {
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
 	Place(Place),
+	PlaceStop(Stopping),
 	Amend(Amending),
-	/// Cancels the `pick`-th order sent so far (modulo).
+	/// Cancels the `pick`-th order or stop sent so far (modulo).
 	Cancel {
 		pick: usize,
 		by_nonce: bool,
@@ -269,6 +290,59 @@ fn place() -> impl Strategy<Value = Op> {
 		)
 }
 
+fn stop() -> impl Strategy<Value = Op> {
+	let side = select(vec![Side::Buy, Side::Sell]);
+	// How far past the listing price of 50 the trigger is, on the side where the stop waits.
+	// Zero and less is where it would trigger at once, unless the market has moved.
+	let away = prop_oneof![4 => 1i64..=5, 6 => 5i64..=12, 2 => -4i64..=0];
+	let trigger = (side, away).prop_map(|(side, away)| {
+		let ticks = match side {
+			Side::Buy => 50 + away,
+			Side::Sell => 50 - away,
+		};
+		(side, ticks.unsigned_abs())
+	});
+	let odd_trigger = (
+		select(vec![Side::Buy, Side::Sell]),
+		select(vec![0, 1, u64::MAX]),
+	);
+	let price = prop_oneof![30 => 40u64..=60, 1 => Just(0), 1 => Just(u64::MAX)];
+	let no_price = prop_oneof![20 => Just(0u64), 1 => Just(50u64)];
+	let kind = prop_oneof![
+		1 => price.prop_map(|price| (StopKind::Limit, price)),
+		1 => no_price.prop_map(|price| (StopKind::Market, price)),
+	];
+	// The larger ones are more than a poor account can pay for.
+	let qty = prop_oneof![24 => 1u64..=10, 6 => 10u64..=200, 1 => Just(0), 1 => Just(u64::MAX)];
+	let terms = (kind, qty).prop_map(|((kind, price), qty)| (kind, price, qty));
+	let terms = prop_oneof![30 => terms, 1 => Just((StopKind::Limit, u64::MAX, u64::MAX))];
+	(
+		0..TRADERS,
+		market(),
+		prop_oneof![30 => trigger, 1 => odd_trigger],
+		terms,
+		nonce(),
+		ttl(),
+		agent(),
+	)
+		.prop_map(
+			|(account, market, (side, trigger), (kind, price, qty), nonce, ttl, agent)| {
+				Op::PlaceStop(Stopping {
+					account,
+					market,
+					side,
+					kind,
+					trigger,
+					price,
+					qty,
+					nonce,
+					ttl,
+					agent,
+				})
+			},
+		)
+}
+
 fn amend() -> impl Strategy<Value = Op> {
 	// Every price from far below the market to far above it, so some cross, some do not, and
 	// some are out of the band. The largest quantities are more than most accounts can pay for.
@@ -282,6 +356,7 @@ fn amend() -> impl Strategy<Value = Op> {
 	];
 	(
 		prop_oneof![6 => 0usize..8, 1 => any::<usize>()],
+		prop::bool::weighted(0.05),
 		prop_oneof![19 => Just(None), 1 => (0..TRADERS).prop_map(Some)],
 		prop::bool::weighted(0.03),
 		prop::bool::weighted(0.03),
@@ -291,9 +366,10 @@ fn amend() -> impl Strategy<Value = Op> {
 		agent(),
 	)
 		.prop_map(
-			|(back, stranger, wrong_market, wrong_nonce, change, nonce, ttl, agent)| {
+			|(back, a_stop, stranger, wrong_market, wrong_nonce, change, nonce, ttl, agent)| {
 				Op::Amend(Amending {
 					back,
+					a_stop,
 					stranger,
 					wrong_market,
 					wrong_nonce,
@@ -406,8 +482,16 @@ fn fault() -> impl Strategy<Value = Op> {
 	.prop_map(Op::Fault)
 }
 
-/// `amends` is the weight of amends; everything else weighs 91.
-fn op(amends: u32) -> impl Strategy<Value = Op> {
+/// How often some operations come. Everything else weighs 91.
+#[derive(Clone, Copy)]
+struct Weights {
+	amends: u32,
+	stops: u32,
+	/// On top of the market updates among the other chain inputs. One in five disables a market.
+	updates: u32,
+}
+
+fn op(weights: Weights) -> impl Strategy<Value = Op> {
 	let cancel_all = (
 		0..TRADERS,
 		prop_oneof![1 => Just(None), 1 => market().prop_map(Some)],
@@ -422,7 +506,9 @@ fn op(amends: u32) -> impl Strategy<Value = Op> {
 		});
 	prop_oneof![
 		60 => place(),
-		amends => amend(),
+		weights.stops => stop(),
+		weights.amends => amend(),
+		weights.updates => update(),
 		12 => cancel(),
 		3 => cancel_all,
 		6 => grant(),
@@ -431,16 +517,16 @@ fn op(amends: u32) -> impl Strategy<Value = Op> {
 	]
 }
 
-fn timed(min_wait: u64, amends: u32) -> impl Strategy<Value = Timed> {
+fn timed(min_wait: u64, weights: Weights) -> impl Strategy<Value = Timed> {
 	let wait = prop_oneof![
 		20 => min_wait..=2,
 		2 => 100u64..2_000,
 		1 => Just(HOUR_MS),
 	];
-	(wait, op(amends)).prop_map(|(wait, op)| Timed { wait, op })
+	(wait, op(weights)).prop_map(|(wait, op)| Timed { wait, op })
 }
 
-fn case(min_wait: u64, intervals: Vec<u64>, amends: u32) -> impl Strategy<Value = Case> {
+fn case(min_wait: u64, intervals: Vec<u64>, weights: Weights) -> impl Strategy<Value = Case> {
 	(
 		select(vec![1usize, 2, 3, 1_024]),
 		select(intervals),
@@ -448,7 +534,7 @@ fn case(min_wait: u64, intervals: Vec<u64>, amends: u32) -> impl Strategy<Value 
 		prop::bool::weighted(0.9),
 		prop::bool::weighted(0.8),
 		select(vec![2_000u128, 50_000, 1 << 100]),
-		vec(timed(min_wait, amends), 1..150),
+		vec(timed(min_wait, weights), 1..150),
 	)
 		.prop_map(
 			move |(
@@ -472,20 +558,32 @@ fn case(min_wait: u64, intervals: Vec<u64>, amends: u32) -> impl Strategy<Value 
 		)
 }
 
-/// The weight of amends in a journal of everything, and in one about amends.
-const SOME_AMENDS: u32 = 12;
-const MANY_AMENDS: u32 = 40;
+/// For a journal of everything, one about amends, and one about stops.
+const MIXED: Weights = Weights {
+	amends: 12,
+	stops: 6,
+	updates: 1,
+};
+const MANY_AMENDS: Weights = Weights {
+	amends: 40,
+	..MIXED
+};
+const MANY_STOPS: Weights = Weights {
+	stops: 40,
+	updates: 4,
+	..MIXED
+};
 
 const ANY_INTERVAL: [u64; 3] = [1, 5, 1_000];
 
 /// Journals whose records may share a timestamp, with any fee interval.
 pub fn any_case() -> impl Strategy<Value = Case> {
-	case(0, ANY_INTERVAL.to_vec(), SOME_AMENDS)
+	case(0, ANY_INTERVAL.to_vec(), MIXED)
 }
 
 /// Journals that pay every fee in the record it was charged in, as 0.2.1 does.
 pub fn prompt_fee_case() -> impl Strategy<Value = Case> {
-	case(1, vec![1], SOME_AMENDS)
+	case(1, vec![1], MIXED)
 }
 
 /// `any_case` with two amends for every three orders.
@@ -496,4 +594,14 @@ pub fn amend_case() -> impl Strategy<Value = Case> {
 /// `prompt_fee_case` with two amends for every three orders.
 pub fn prompt_fee_amend_case() -> impl Strategy<Value = Case> {
 	case(1, vec![1], MANY_AMENDS)
+}
+
+/// `any_case` with two stops for every three orders.
+pub fn stop_case() -> impl Strategy<Value = Case> {
+	case(0, ANY_INTERVAL.to_vec(), MANY_STOPS)
+}
+
+/// `prompt_fee_case` with two stops for every three orders.
+pub fn prompt_fee_stop_case() -> impl Strategy<Value = Case> {
+	case(1, vec![1], MANY_STOPS)
 }

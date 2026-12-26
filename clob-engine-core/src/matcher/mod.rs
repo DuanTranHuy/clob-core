@@ -1,4 +1,4 @@
-//! The single-threaded matching state machine: the books and the funds of open orders, with
+//! The single-threaded matching state machine: the books, the stops, and the funds of both, with
 //! no accounts, nonces, or signers. `Matcher::apply` takes records in `seq` order and returns
 //! what happened. It never does I/O and never reads a clock.
 
@@ -11,12 +11,13 @@ mod open_counts;
 mod orders;
 mod place;
 mod pool;
+mod stops;
 #[cfg(test)]
 mod tests;
 
 use crate::{
 	engine::OpenCounts, hash::keccak256, input::EngineMode, AccountId, BalanceError, FillCap,
-	GroupId, Market, Message, Order, OrderId, Output, Return, Source, Timestamp,
+	GroupId, Market, Message, Order, OrderId, Output, Return, Side, Source, Stop, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Root, Seq};
 pub use fees::FeeInterval;
@@ -146,17 +147,18 @@ pub enum MatcherError {
 		/// The sender's seq of the refused message.
 		got: Seq,
 	},
-	/// The record at this seq carries a message the matcher does not handle yet.
-	#[error("the message of record {0} is not supported yet")]
+	/// The record at this seq carries a message the matcher does not handle yet, or its fills
+	/// reach the trigger of a stop, which the matcher cannot run yet.
+	#[error("record {0} needs something that is not supported yet")]
 	Unsupported(Seq),
 }
 
-/// The books and the funds of open orders. Every collection is ordered, so the SCALE encoding,
+/// The books, the stops, and the funds of both. Every collection is ordered, so the SCALE encoding,
 /// and therefore `state_hash`, depends only on the state, never on history or hashing seeds.
 ///
 /// Funds come in with a [`Message`] and leave as [`Return::Credit`]. After every record the
-/// matcher holds only what open orders lock and the fees not yet paid out, which leave once
-/// per [`FeeInterval`].
+/// matcher holds only what open orders and stops lock and the fees not yet paid out, which leave
+/// once per [`FeeInterval`].
 ///
 /// List only assets whose whole supply fits `u128` in their smallest units. The matcher adds
 /// up all it holds of an asset and refuses funds that would overflow that sum.
@@ -169,12 +171,20 @@ pub struct Matcher {
 	markets: BTreeMap<MarketId, Market>,
 	pool: Pool,
 	orders: BTreeMap<OrderId, Order>,
-	/// Resting orders by account.
+	/// Resting orders and stops by account. The two share one id sequence.
 	by_account: BTreeSet<(AccountId, OrderId)>,
-	/// Resting orders by the nonce they were placed with.
+	/// Resting orders and stops by the nonce they were placed with.
 	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
 	/// The seq of the last message applied from each group.
 	applied: BTreeMap<GroupId, Seq>,
+	/// Pending stop orders.
+	stops: BTreeMap<OrderId, Stop>,
+	/// The same stops by `(market, side, trigger, id)`, to find those that a fill reaches.
+	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
+	/// Every stop in `stops` by market, so disabling a market finds its stops without walking
+	/// the others. Derived, so it is left out of the encoding.
+	#[codec(skip)]
+	stops_by_market: BTreeSet<(MarketId, OrderId)>,
 	/// `by_account` grouped by market. Derived, so it is left out of the encoding; see
 	/// `open_counts`.
 	#[codec(skip)]
@@ -215,13 +225,32 @@ impl Matcher {
 				got: record.timestamp,
 			});
 		}
+		let before = self.before_a_trade(&record.input);
 		let outputs = self.dispatch(record)?;
+		if let Some(before) = before.filter(|_| self.reaches_a_stop(&outputs)) {
+			*self = before;
+			return Err(MatcherError::Unsupported(record.seq));
+		}
 		self.release_due_fees(record.timestamp)?;
 		let mut returns = self.pool.sweep()?;
 		returns.extend(self.legs.take_closed()?);
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
 		Ok(Applied { outputs, returns })
+	}
+
+	/// The state to go back to if the record trades through a stop's trigger, which is not
+	/// supported yet. Which stops a record reaches shows only once it has matched, and a refused
+	/// record must change nothing. `None` if the record cannot trade or no stop waits.
+	fn before_a_trade(&self, input: &MatcherInput) -> Option<Matcher> {
+		let trades = matches!(
+			input,
+			MatcherInput::Message {
+				message: Message::Place { .. } | Message::Amend { .. },
+				..
+			}
+		);
+		(trades && !self.stops.is_empty()).then(|| self.clone())
 	}
 
 	fn dispatch(&mut self, record: &MatcherRecord) -> Result<Vec<Output>, MatcherError> {
@@ -234,7 +263,7 @@ impl Matcher {
 				config,
 				initial_price_ticks,
 			} => self.market_created(*id, config, *initial_price_ticks)?,
-			MatcherInput::MarketUpdated { id, config } => self.market_updated(*id, config)?,
+			MatcherInput::MarketUpdated { id, config } => return self.market_updated(*id, config),
 			MatcherInput::ModeChanged { mode } => self.mode_changed(*mode),
 			MatcherInput::FeeAccountSet { account } => self.fee_account = Some(*account),
 			MatcherInput::Advance => {}
@@ -266,9 +295,12 @@ impl Matcher {
 			Message::Amend { amend, base, quote } => self.amend(seq, amend, *base, *quote)?,
 			Message::Cancel { cancel } => self.cancel(cancel)?,
 			Message::CancelAll { cancel } => self.cancel_all(cancel)?,
-			Message::PlaceStop { .. } | Message::ReleaseFor { .. } => {
-				return Err(MatcherError::Unsupported(seq));
+			Message::PlaceStop { stop, funds } => {
+				self.pool.attach(&stop.account, *funds)?;
+				self.legs.opened(stop.account, stop.market)?;
+				self.place_stop(seq, stop)?
 			}
+			Message::ReleaseFor { .. } => return Err(MatcherError::Unsupported(seq)),
 		};
 		self.applied.insert(source.from, source.seq);
 		Ok(outputs)
@@ -289,7 +321,7 @@ impl Matcher {
 		self.applied.get(&from).copied().unwrap_or(0)
 	}
 
-	/// What the open orders of `account` lock in `asset`.
+	/// What the open orders and stops of `account` lock in `asset`.
 	pub fn held(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.pool.locked(account, asset)
 	}
@@ -299,7 +331,7 @@ impl Matcher {
 		self.pool.accrued(fee_account, asset)
 	}
 
-	/// What open orders lock: every non-zero `(account, asset, amount)`, sorted by
+	/// What open orders and stops lock: every non-zero `(account, asset, amount)`, sorted by
 	/// `(account, asset)`.
 	pub fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
 		self.pool.locks()

@@ -1,7 +1,7 @@
 //! Counts the legs that finish while one record applies.
 //!
-//! The sender opens a leg for every order it sends and keeps it open until the order can
-//! never rest again.
+//! The sender opens a leg for every order and stop it sends and keeps it open until the order
+//! can never rest again, or the stop is gone.
 
 use super::MatcherError;
 use crate::{AccountId, Return};
@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 /// What one record did to the legs of one account in one market.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Moves {
-	/// Orders that arrived with the record.
+	/// Orders and stops that arrived with the record.
 	opened: u32,
-	/// Orders that entered the index of resting orders.
+	/// Orders and stops that entered the index of what is open.
 	indexed: u32,
-	/// Orders that left it.
+	/// Orders and stops that left it.
 	unindexed: u32,
 }
 
@@ -36,7 +36,7 @@ pub(super) struct LegTally {
 }
 
 impl LegTally {
-	/// An order arrived.
+	/// An order or a stop arrived.
 	pub(super) fn opened(
 		&mut self,
 		account: AccountId,
@@ -45,7 +45,7 @@ impl LegTally {
 		increment(&mut self.entry(account, market).opened)
 	}
 
-	/// An order entered the index of resting orders.
+	/// An order or a stop entered the index of what is open.
 	pub(super) fn indexed(
 		&mut self,
 		account: AccountId,
@@ -54,7 +54,7 @@ impl LegTally {
 		increment(&mut self.entry(account, market).indexed)
 	}
 
-	/// An order left the index of resting orders.
+	/// An order or a stop left the index of what is open.
 	pub(super) fn unindexed(
 		&mut self,
 		account: AccountId,

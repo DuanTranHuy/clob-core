@@ -124,8 +124,8 @@ impl Matcher {
 	/// The checks, in the order the spec lists them. The first failure is the reason.
 	fn check_amend(&self, amend: &Amend) -> Result<Plan, RejectReason> {
 		let (market, fee_account) = self.trading(amend.market)?;
-		// The nonce index holds each order under its own account, so another account's order
-		// and a filled one are unknown here.
+		// The nonce index holds each order and stop under its own account, so another account's
+		// order, a filled one, and a stop are all unknown here: a stop is not in `orders`.
 		let order = *self
 			.by_nonce
 			.get(&(amend.account, amend.order_nonce))
