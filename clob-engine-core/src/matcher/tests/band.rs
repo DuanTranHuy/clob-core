@@ -33,11 +33,11 @@ fn limit_buy_at_bound_accepted() {
 #[test]
 fn limit_buy_above_bound_rejected() {
 	let mut h = banded();
-	let before = h.engine.clone();
+	let before = h.balances();
 	let outputs = h.place(limit(acct(1), Side::Buy, 56, 1, 1));
 	assert!(rejected_with(&outputs, RejectReason::PriceOutOfBand));
-	assert_eq!(h.engine.balances(), before.balances());
-	assert_eq!(h.engine.open_orders().count(), 0);
+	assert_eq!(h.balances(), before);
+	assert_eq!(h.matcher.open_orders().count(), 0);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn market_buy_stops_at_band_rest_unfilled() {
 		})
 	));
 	// The 58 ask is untouched.
-	assert_eq!(h.engine.open_order_count(&acct(2), 0), 1);
+	assert_eq!(h.matcher.open_order_count(&acct(2), 0), 1);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn band_follows_last_fill_price() {
 #[test]
 fn band_zero_disabled() {
 	let mut h = banded();
-	h.apply(Input::MarketUpdated {
+	h.apply(MatcherInput::MarketUpdated {
 		id: 0,
 		config: MarketConfig {
 			band_up_bps: 0,
@@ -115,7 +115,7 @@ fn band_zero_disabled() {
 #[test]
 fn band_check_after_cap() {
 	let mut h = banded();
-	h.apply(Input::MarketUpdated {
+	h.apply(MatcherInput::MarketUpdated {
 		id: 0,
 		config: MarketConfig {
 			max_open_orders: 1,

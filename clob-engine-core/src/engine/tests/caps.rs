@@ -1,5 +1,5 @@
 use super::*;
-use crate::{CancelOrder, CancelTarget, RejectReason};
+use crate::{CancelOrder, CancelTarget};
 use scale_codec::{Decode, Encode};
 
 const CAP: u32 = 2;
@@ -24,82 +24,10 @@ fn capped() -> Harness {
 	h
 }
 
-fn rejected_with(outputs: &[Output], expected: RejectReason) -> bool {
-	matches!(outputs, [Output::OrderRejected { reason, .. }] if *reason == expected)
-}
-
-fn any_rejection(outputs: &[Output]) -> bool {
-	outputs
-		.iter()
-		.any(|o| matches!(o, Output::OrderRejected { .. }))
-}
-
 /// Fills the cap with two resting buys by account 1 at prices 40 and 41.
 fn full(h: &mut Harness) {
 	h.place(limit(acct(1), Side::Buy, 40, 1, 1));
 	h.place(limit(acct(1), Side::Buy, 41, 1, 2));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
-}
-
-#[test]
-fn cap_rejects_order_that_would_rest_beyond_n() {
-	let mut h = capped();
-	full(&mut h);
-	let outputs = h.place(limit(acct(1), Side::Buy, 42, 1, 3));
-	assert!(rejected_with(&outputs, RejectReason::TooManyOpenOrders));
-	let post_only = PlaceOrder {
-		tif: TimeInForce::PostOnly,
-		..limit(acct(1), Side::Sell, 90, 1, 4)
-	};
-	assert!(rejected_with(
-		&h.place(post_only),
-		RejectReason::TooManyOpenOrders
-	));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
-	// Another account is unaffected.
-	h.place(limit(acct(2), Side::Buy, 42, 1, 1));
-	assert_eq!(h.engine.open_order_count(&acct(2), 0), 1);
-}
-
-#[test]
-fn cap_ignores_ioc_fok_market() {
-	let mut h = capped();
-	full(&mut h);
-	h.place(limit(acct(2), Side::Sell, 45, 5, 1));
-	for (nonce, tif) in [(10, TimeInForce::Ioc), (11, TimeInForce::Fok)] {
-		let outputs = h.place(PlaceOrder {
-			tif,
-			..limit(acct(1), Side::Buy, 45, 1, nonce)
-		});
-		assert!(!any_rejection(&outputs), "{tif:?}: {outputs:?}");
-	}
-	let outputs = h.place(market(acct(1), Side::Buy, 1, 20));
-	assert!(!any_rejection(&outputs), "{outputs:?}");
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
-}
-
-#[test]
-fn cap_counts_only_this_market() {
-	let mut h = capped();
-	h.apply(Input::MarketCreated {
-		id: 1,
-		config: MarketConfig {
-			max_open_orders: CAP,
-			..config()
-		},
-		initial_price_ticks: 50,
-		base_amount: 1,
-		quote_amount: 1,
-		base_credited: 0,
-		quote_credited: 0,
-	});
-	full(&mut h);
-	let outputs = h.place(PlaceOrder {
-		market: 1,
-		..limit(acct(1), Side::Buy, 40, 1, 3)
-	});
-	assert!(matches!(outputs.last(), Some(Output::OrderRested { .. })));
-	assert_eq!(h.engine.open_order_count(&acct(1), 1), 1);
 	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
 }
 
@@ -123,20 +51,6 @@ fn cap_frees_slot_after_fill_or_cancel() {
 	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
 	let outputs = h.place(limit(acct(1), Side::Buy, 38, 1, 4));
 	assert!(matches!(outputs.last(), Some(Output::OrderRested { .. })));
-}
-
-#[test]
-fn cap_checked_before_matching() {
-	let mut h = capped();
-	full(&mut h);
-	h.place(limit(acct(2), Side::Sell, 50, 1, 1));
-	let before = h.engine.clone();
-	// Buys 3 lots at 50: would fill 1 against account 2, then rest 2.
-	let outputs = h.place(limit(acct(1), Side::Buy, 50, 3, 3));
-	assert!(rejected_with(&outputs, RejectReason::TooManyOpenOrders));
-	assert_eq!(h.engine.market(0), before.market(0));
-	assert_eq!(h.engine.balances(), before.balances());
-	assert_eq!(h.engine.open_orders().count(), before.open_orders().count());
 }
 
 #[test]

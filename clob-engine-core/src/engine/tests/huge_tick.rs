@@ -3,7 +3,7 @@
 //! engine.
 
 use super::*;
-use crate::{Amend, CancelAll, CancelOrder, CancelReason, CancelTarget, RejectReason, StopKind};
+use crate::{Amend, CancelAll, CancelOrder, CancelTarget, StopKind};
 use proptest::prelude::*;
 
 /// `u64::MAX` ticks of this size do not fit `u128`.
@@ -33,44 +33,6 @@ fn listed(tick_size: u128, band_bps: u16) -> Harness {
 		h.deposit(acct(n), BASE, 1 << 120);
 	}
 	h
-}
-
-#[test]
-fn market_buy_stops_at_an_ask_whose_price_overflows() {
-	let mut h = listed(HUGE_TICK, 0);
-	h.place(limit(acct(1), Side::Sell, 50, 1, 1));
-	h.place(limit(acct(1), Side::Sell, u64::MAX, 1, 2));
-	let outputs = h.place(market(acct(2), Side::Buy, 5, 1));
-	assert!(matches!(
-		outputs.as_slice(),
-		[
-			Output::OrderAccepted { .. },
-			Output::Fill(_),
-			Output::OrderCancelled {
-				remaining_lots: 4,
-				reason: CancelReason::Unfilled,
-				..
-			},
-		]
-	));
-	assert_eq!(h.engine.balance(&acct(2), QUOTE).locked, 0);
-}
-
-#[test]
-fn fok_market_buy_is_refused_at_an_ask_whose_price_overflows() {
-	let mut h = listed(HUGE_TICK, 0);
-	h.place(limit(acct(1), Side::Sell, u64::MAX, 1, 1));
-	let outputs = h.place(PlaceOrder {
-		tif: TimeInForce::Fok,
-		..market(acct(2), Side::Buy, 1, 1)
-	});
-	assert!(matches!(
-		outputs.as_slice(),
-		[Output::OrderRejected {
-			reason: RejectReason::FokNotFilled,
-			..
-		}]
-	));
 }
 
 /// Everything a user can sign to trade in market 0, and the turn that runs a triggered stop.

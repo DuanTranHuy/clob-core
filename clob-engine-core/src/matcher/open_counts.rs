@@ -1,0 +1,75 @@
+//! The open-order cap counter: how many cap slots each account holds in each market.
+//!
+//! It is derived state. `by_account` holds every resting order, and the counter is that index
+//! grouped by market, kept in step by `index_open` and `unindex_open`, the only two places
+//! that add to or take from `by_account`. It is not part of the SCALE encoding.
+
+use super::{Matcher, MatcherError};
+use crate::{AccountId, OrderId};
+use clob_primitives::MarketId;
+
+impl Matcher {
+	/// How many slots of `market`'s open-order cap `account` holds: its resting orders. One
+	/// map lookup, whatever the account has open.
+	pub fn open_order_count(&self, account: &AccountId, market: MarketId) -> u32 {
+		self.open_counts
+			.get(&(*account, market))
+			.copied()
+			.unwrap_or(0)
+	}
+
+	/// Adds the resting order `id` to the account index and takes its cap slot.
+	pub(super) fn index_open(
+		&mut self,
+		account: AccountId,
+		market: MarketId,
+		id: OrderId,
+	) -> Result<(), MatcherError> {
+		if self.by_account.insert((account, id)) {
+			let count = self.open_counts.entry((account, market)).or_insert(0);
+			*count = count.checked_add(1).ok_or(MatcherError::Overflow)?;
+			self.legs.indexed(account, market)?;
+		}
+		Ok(())
+	}
+
+	/// Takes the resting order `id` out of the account index and gives its cap slot back. A
+	/// pair that holds no slot any more has no entry.
+	pub(super) fn unindex_open(
+		&mut self,
+		account: AccountId,
+		market: MarketId,
+		id: OrderId,
+	) -> Result<(), MatcherError> {
+		if !self.by_account.remove(&(account, id)) {
+			return Ok(());
+		}
+		self.legs.unindexed(account, market)?;
+		let key = (account, market);
+		match self.open_counts.get_mut(&key) {
+			Some(count) if *count > 1 => *count -= 1,
+			Some(_) => {
+				self.open_counts.remove(&key);
+			}
+			None => return Err(MatcherError::BookCorrupt(id)),
+		}
+		Ok(())
+	}
+
+	/// Panics unless the account index lists exactly the resting orders and the counter is
+	/// that index grouped by market, with no zero entry.
+	#[cfg(test)]
+	pub(super) fn assert_open_counts(&self) {
+		let by_account: std::collections::BTreeSet<_> = self
+			.orders
+			.values()
+			.map(|order| (order.account, order.id))
+			.collect();
+		assert_eq!(self.by_account, by_account, "orders by account");
+		let mut counted = crate::engine::OpenCounts::new();
+		for order in self.orders.values() {
+			*counted.entry((order.account, order.market)).or_insert(0) += 1;
+		}
+		assert_eq!(self.open_counts, counted, "counter differs from the index");
+	}
+}

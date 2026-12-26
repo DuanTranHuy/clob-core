@@ -18,6 +18,8 @@ mod withdraw;
 
 pub use agents::AgentGrant;
 pub use chain::ChainCursor;
+pub(crate) use open_counts::OpenCounts;
+pub(crate) use place::Taker;
 pub use stops::Stop;
 
 use crate::{
@@ -25,7 +27,6 @@ use crate::{
 	Input, NonceWindow, OrderId, Output, Record, Side, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
-use open_counts::OpenCounts;
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
 use triggered::TriggeredQueue;

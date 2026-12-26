@@ -1,0 +1,270 @@
+mod band;
+mod caps;
+mod fok;
+mod huge_tick;
+mod markets;
+mod messages;
+mod place;
+mod stp;
+
+use super::{pool::Pool, Applied, Matcher, MatcherError, MatcherInput, MatcherRecord};
+use crate::{
+	lock::{order_funds, OrderFunds},
+	AccountId, Balance, Funds, Message, OrderKind, Output, PlaceOrder, Return, Side, Signer,
+	Source, TimeInForce, Timestamp,
+};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use std::collections::BTreeMap;
+
+const BASE: AssetKind = AssetKind::Asset(1);
+const QUOTE: AssetKind = AssetKind::Native;
+const FEES: AccountId = AccountId([101; 20]);
+/// The group every harness message comes from.
+const LEDGER: u32 = 7;
+
+fn acct(n: u8) -> AccountId {
+	AccountId([n; 20])
+}
+
+/// Market 0: 10 quote units per tick, 100 base units per lot, maker 10 bps, taker 20 bps.
+fn config() -> MarketConfig {
+	MarketConfig {
+		band_up_bps: 1_000,
+		band_down_bps: 1_000,
+		max_open_orders: 200,
+		base: BASE,
+		quote: QUOTE,
+		tick_size: 10,
+		lot_size: 100,
+		maker_fee_bps: 10,
+		taker_fee_bps: 20,
+		enabled: true,
+	}
+}
+
+fn market_created(id: MarketId, config: MarketConfig) -> MatcherInput {
+	MatcherInput::MarketCreated {
+		id,
+		config,
+		initial_price_ticks: 50,
+	}
+}
+
+/// A GTC limit order on market 0.
+fn limit(
+	account: AccountId,
+	side: Side,
+	price_ticks: u64,
+	qty_lots: u64,
+	nonce: u64,
+) -> PlaceOrder {
+	PlaceOrder {
+		account,
+		market: 0,
+		side,
+		kind: OrderKind::Limit,
+		tif: TimeInForce::Gtc,
+		price_ticks,
+		qty_lots,
+		nonce,
+		expiry: u64::MAX,
+		signer: Signer::Account,
+	}
+}
+
+/// An IOC market order (price 0) on market 0.
+fn market(account: AccountId, side: Side, qty_lots: u64, nonce: u64) -> PlaceOrder {
+	PlaceOrder {
+		kind: OrderKind::Market,
+		tif: TimeInForce::Ioc,
+		..limit(account, side, 0, qty_lots, nonce)
+	}
+}
+
+/// A message from `LEDGER`'s record `seq`.
+fn message(seq: Seq, message: Message) -> MatcherInput {
+	MatcherInput::Message {
+		source: Source { from: LEDGER, seq },
+		message,
+	}
+}
+
+/// Drives a matcher with consecutive seqs and a clock that advances 1 ms per record, and
+/// plays the ledger: it keeps the free balances, debits what it attaches, and counts the open
+/// legs.
+#[derive(Clone)]
+struct Harness {
+	matcher: Matcher,
+	wallet: BTreeMap<(AccountId, AssetKind), u128>,
+	legs: BTreeMap<(AccountId, MarketId), u32>,
+	seq: Seq,
+	now: Timestamp,
+}
+
+impl Harness {
+	fn new() -> Self {
+		Self {
+			matcher: Matcher::default(),
+			wallet: BTreeMap::new(),
+			legs: BTreeMap::new(),
+			seq: 0,
+			now: 1_000,
+		}
+	}
+
+	/// Fee account set and market 0 listed.
+	fn listed() -> Self {
+		let mut h = Self::new();
+		h.apply(MatcherInput::FeeAccountSet { account: FEES });
+		h.apply(market_created(0, config()));
+		h
+	}
+
+	/// Every record any test applies also checks what holds after each record: a refused one
+	/// changed nothing; an applied one left nothing free, and its returns are in order and
+	/// bring the money and the open legs of the ledger's side up to date.
+	fn try_apply(&mut self, input: MatcherInput) -> Result<Applied, MatcherError> {
+		let record = MatcherRecord {
+			seq: self.seq + 1,
+			timestamp: self.now,
+			input,
+		};
+		let before = self.matcher.clone();
+		let applied = self.matcher.apply(&record).inspect_err(|_| {
+			assert!(self.matcher == before, "an error changes nothing");
+		})?;
+		self.matcher.pool.assert_swept();
+		self.matcher.assert_open_counts();
+		assert_eq!(self.matcher.legs, Default::default());
+		self.receive(&applied.returns);
+		assert_eq!(
+			self.legs, self.matcher.open_counts,
+			"the open legs are the resting orders"
+		);
+		self.seq += 1;
+		self.now += 1;
+		Ok(applied)
+	}
+
+	fn apply(&mut self, input: MatcherInput) -> Applied {
+		self.try_apply(input).expect("record applies")
+	}
+
+	fn receive(&mut self, returns: &[Return]) {
+		// Credits first, then closed legs, each with one entry per key in key order.
+		let keys: Vec<_> = returns
+			.iter()
+			.map(|returned| match returned {
+				Return::Credit { account, asset, .. } => (0, *account, Some(*asset), 0),
+				Return::Closed {
+					account, market, ..
+				} => (1, *account, None, *market),
+				Return::Released { .. } => panic!("nothing was to be released"),
+			})
+			.collect();
+		assert!(keys.is_sorted_by(|a, b| a < b), "{returns:?}");
+		for returned in returns {
+			match *returned {
+				Return::Credit {
+					account,
+					asset,
+					amount,
+				} => {
+					assert!(amount > 0, "an empty credit");
+					self.deposit(account, asset, amount);
+				}
+				Return::Closed {
+					account,
+					market,
+					legs,
+				} => {
+					assert!(legs > 0, "nothing closed");
+					let open = self
+						.legs
+						.get_mut(&(account, market))
+						.expect("a leg is open");
+					*open = open.checked_sub(legs).expect("no leg closes twice");
+					if *open == 0 {
+						self.legs.remove(&(account, market));
+					}
+				}
+				Return::Released { .. } => {}
+			}
+		}
+	}
+
+	fn deposit(&mut self, who: AccountId, asset: AssetKind, amount: u128) {
+		*self.wallet.entry((who, asset)).or_insert(0) += amount;
+	}
+
+	/// What `who` can spend: the balance the ledger keeps.
+	fn free(&self, who: AccountId, asset: AssetKind) -> u128 {
+		self.wallet.get(&(who, asset)).copied().unwrap_or(0)
+	}
+
+	fn held(&self, who: AccountId, asset: AssetKind) -> u128 {
+		self.matcher.held(&who, asset)
+	}
+
+	/// Free and held together, as the engine would show the balance.
+	fn balance(&self, who: AccountId, asset: AssetKind) -> Balance {
+		Balance {
+			available: self.free(who, asset),
+			locked: self.held(who, asset),
+		}
+	}
+
+	/// All money and where it is, to compare before and after.
+	fn balances(&self) -> (BTreeMap<(AccountId, AssetKind), u128>, Pool) {
+		(self.wallet.clone(), self.matcher.pool.clone())
+	}
+
+	/// All money there is of `asset`: in the wallets, locked, and accrued.
+	fn total_of(&self, asset: AssetKind) -> u128 {
+		let free: u128 = self
+			.wallet
+			.iter()
+			.filter(|((_, a), _)| *a == asset)
+			.map(|(_, amount)| amount)
+			.sum();
+		free + self.matcher.pool.total_of(asset)
+	}
+
+	/// What the ledger attaches to `order`: its lock, or all free quote for a market buy.
+	fn funds_of(&self, order: &PlaceOrder) -> Funds {
+		let config = self.matcher.market(order.market).expect("listed").config;
+		match order_funds(&config, order).expect("the lock fits") {
+			OrderFunds::Lock { asset, amount } => Funds { asset, amount },
+			OrderFunds::QuoteBudget => Funds {
+				asset: config.quote,
+				amount: self.free(order.account, config.quote),
+			},
+		}
+	}
+
+	/// Sends `order` with exactly `funds`, taken from the wallet.
+	fn send(&mut self, order: PlaceOrder, funds: Funds) -> Applied {
+		if funds.amount > 0 {
+			let free = self
+				.wallet
+				.get_mut(&(order.account, funds.asset))
+				.expect("the wallet holds the asset");
+			*free = free
+				.checked_sub(funds.amount)
+				.expect("the wallet covers the funds");
+		}
+		*self.legs.entry((order.account, order.market)).or_insert(0) += 1;
+		self.apply(message(self.seq + 1, Message::Place { order, funds }))
+	}
+
+	/// Sends `order` as the ledger would. The wallet must cover it.
+	fn place(&mut self, order: PlaceOrder) -> Vec<Output> {
+		let funds = self.funds_of(&order);
+		self.send(order, funds).outputs
+	}
+
+	/// The seq the next record gets, which is also the id of an order it places.
+	fn next_seq(&self) -> Seq {
+		self.seq + 1
+	}
+}

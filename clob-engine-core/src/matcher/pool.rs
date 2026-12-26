@@ -1,0 +1,178 @@
+//! The money of the matcher: what open orders lock, and the fees that wait to be paid.
+
+use crate::{AccountId, BalanceError, Balances, Funds, Return};
+use clob_primitives::AssetKind;
+use scale_codec::Encode;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
+/// the two only moves it. Between records nothing is `available`: it is locked or accrued.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+pub(super) struct Pool {
+	balances: Balances,
+	/// Fees by `(fee account, asset)`. Zero accruals are not stored.
+	accrued: BTreeMap<(AccountId, AssetKind), u128>,
+	/// Everything the pool holds of each asset: available, locked, and accrued. No part can
+	/// overflow while the whole fits, so [`Pool::attach`] checks this one sum and nothing can
+	/// overflow in the middle of a match. Derived, so it is left out of the encoding.
+	#[codec(skip)]
+	totals: BTreeMap<AssetKind, u128>,
+	/// Where the current record may have left something available. Empty between records.
+	#[codec(skip)]
+	touched: BTreeSet<(AccountId, AssetKind)>,
+}
+
+impl Pool {
+	/// Takes in the funds of a message as `available`. On an error nothing changes.
+	pub(super) fn attach(&mut self, account: &AccountId, funds: Funds) -> Result<(), BalanceError> {
+		if funds.amount == 0 {
+			return Ok(());
+		}
+		let held = self.totals.get(&funds.asset).copied().unwrap_or(0);
+		let total = held
+			.checked_add(funds.amount)
+			.ok_or(BalanceError::Overflow)?;
+		self.credit(account, funds.asset, funds.amount)?;
+		self.totals.insert(funds.asset, total);
+		Ok(())
+	}
+
+	/// Adds `amount` to `available`.
+	pub(super) fn credit(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		self.balances.credit(account, asset, amount)?;
+		self.touched.insert((*account, asset));
+		Ok(())
+	}
+
+	/// Removes `amount` from `available`.
+	pub(super) fn debit(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		self.balances.debit(account, asset, amount)
+	}
+
+	/// Moves `amount` from `available` to `locked`.
+	pub(super) fn lock(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		self.balances.lock(account, asset, amount)
+	}
+
+	/// Moves `amount` from `locked` back to `available`.
+	pub(super) fn unlock(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		self.balances.unlock(account, asset, amount)?;
+		self.touched.insert((*account, asset));
+		Ok(())
+	}
+
+	/// Removes `amount` from `locked`, to pay for a fill.
+	pub(super) fn spend_locked(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		self.balances.spend_locked(account, asset, amount)
+	}
+
+	/// Adds a fee to what waits for `fee_account`. A sweep leaves it alone.
+	pub(super) fn accrue(
+		&mut self,
+		fee_account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		if amount == 0 {
+			return Ok(());
+		}
+		let accrued = self.accrued.entry((*fee_account, asset)).or_insert(0);
+		*accrued = accrued.checked_add(amount).ok_or(BalanceError::Overflow)?;
+		Ok(())
+	}
+
+	/// What `account` has locked in `asset`.
+	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
+		self.balances.get(account, asset).locked
+	}
+
+	/// The fees that wait for `fee_account` in `asset`.
+	pub(super) fn accrued(&self, fee_account: &AccountId, asset: AssetKind) -> u128 {
+		self.accrued
+			.get(&(*fee_account, asset))
+			.copied()
+			.unwrap_or(0)
+	}
+
+	/// Sends away everything available, as one credit per `(account, asset)` in that order.
+	pub(super) fn sweep(&mut self) -> Vec<Return> {
+		let mut credits = Vec::new();
+		for (account, asset) in std::mem::take(&mut self.touched) {
+			let amount = self.balances.get(&account, asset).available;
+			// The debit takes exactly what is there, so it cannot fail.
+			if amount == 0 || self.debit(&account, asset, amount).is_err() {
+				continue;
+			}
+			self.lower_total(asset, amount);
+			credits.push(Return::Credit {
+				account,
+				asset,
+				amount,
+			});
+		}
+		credits
+	}
+
+	/// Zero totals are not stored, so pools with equal money are equal.
+	fn lower_total(&mut self, asset: AssetKind, amount: u128) {
+		// A total is never below one of its parts.
+		let left = self
+			.totals
+			.get(&asset)
+			.copied()
+			.unwrap_or(0)
+			.saturating_sub(amount);
+		if left == 0 {
+			self.totals.remove(&asset);
+		} else {
+			self.totals.insert(asset, left);
+		}
+	}
+
+	/// Panics unless nothing is available and the totals are what a recount gives.
+	#[cfg(test)]
+	pub(super) fn assert_swept(&self) {
+		assert!(self.touched.is_empty());
+		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
+		for ((account, asset), balance) in self.balances.iter() {
+			assert_eq!(balance.available, 0, "{account:?} has free {asset:?}");
+			*counted.entry(*asset).or_insert(0) += balance.locked;
+		}
+		for ((_, asset), amount) in &self.accrued {
+			assert!(*amount > 0, "a zero accrual is stored");
+			*counted.entry(*asset).or_insert(0) += amount;
+		}
+		assert_eq!(self.totals, counted);
+	}
+
+	/// Everything held of `asset`, locked and accrued.
+	#[cfg(test)]
+	pub(super) fn total_of(&self, asset: AssetKind) -> u128 {
+		self.totals.get(&asset).copied().unwrap_or(0)
+	}
+}

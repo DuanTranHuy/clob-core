@@ -152,6 +152,7 @@ mod engine;
 pub mod hash;
 mod input;
 pub mod lock;
+mod matcher;
 mod message;
 mod nonce;
 mod output;
@@ -170,6 +171,7 @@ pub use input::{
 	Amend, ApproveAgent, CancelAll, CancelOrder, CancelTarget, EngineMode, Input, PlaceOrder,
 	PlaceStop, Record, RevokeAgent,
 };
+pub use matcher::{Applied, Matcher, MatcherError, MatcherInput, MatcherRecord};
 pub use message::{Funds, GroupId, Message, Return, Source};
 pub(crate) use nonce::NonceWindow;
 pub use output::{CancelReason, Fill, Output, RejectReason};

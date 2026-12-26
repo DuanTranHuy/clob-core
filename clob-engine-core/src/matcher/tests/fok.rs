@@ -5,7 +5,7 @@ use crate::{CancelReason, RejectReason, MAX_FILLS_PER_ORDER};
 /// and 2 hold plenty of both assets.
 fn funded() -> Harness {
 	let mut h = Harness::listed();
-	h.apply(Input::MarketUpdated {
+	h.apply(MatcherInput::MarketUpdated {
 		id: 0,
 		config: MarketConfig {
 			max_open_orders: 2_000,
@@ -61,19 +61,19 @@ fn fok_fills_in_full() {
 		o,
 		Output::OrderCancelled { .. } | Output::OrderRested { .. }
 	)));
-	assert_eq!(h.engine.open_orders().count(), 1);
+	assert_eq!(h.matcher.open_orders().count(), 1);
 }
 
 #[test]
 fn fok_short_rejected_book_untouched() {
 	let mut h = funded();
 	h.place(limit(acct(2), Side::Sell, 50, 2, 1));
-	let balances = h.engine.balances().clone();
-	let orders: Vec<_> = h.engine.open_orders().cloned().collect();
+	let balances = h.balances();
+	let orders: Vec<_> = h.matcher.open_orders().cloned().collect();
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, 3, 1));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.balances(), &balances);
-	assert_eq!(h.engine.open_orders().cloned().collect::<Vec<_>>(), orders);
+	assert_eq!(h.balances(), balances);
+	assert_eq!(h.matcher.open_orders().cloned().collect::<Vec<_>>(), orders);
 }
 
 #[test]
@@ -81,12 +81,12 @@ fn fok_skips_own_orders_when_counting() {
 	let mut h = funded();
 	let own = h.place(limit(acct(1), Side::Sell, 50, 2, 1));
 	h.place(limit(acct(2), Side::Sell, 51, 1, 1));
-	let balances = h.engine.balances().clone();
+	let balances = h.balances();
 	// Own lots do not count: only 1 foreign lot is available. No self-cancel either.
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, 2, 2));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.balances(), &balances);
-	assert_eq!(h.engine.open_orders().count(), 2);
+	assert_eq!(h.balances(), balances);
+	assert_eq!(h.matcher.open_orders().count(), 2);
 	assert!(matches!(own.last(), Some(Output::OrderRested { .. })));
 	// With enough foreign depth it fills, and the own order is self-cancelled on the way.
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, 1, 3));
@@ -107,7 +107,7 @@ fn fok_market_counts_within_band_only() {
 	h.place(limit(acct(2), Side::Sell, 58, 1, 2));
 	let outputs = h.place(fok_market(acct(1), Side::Buy, 2, 1));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.open_orders().count(), 2);
+	assert_eq!(h.matcher.open_orders().count(), 2);
 	let outputs = h.place(fok_market(acct(1), Side::Buy, 1, 2));
 	assert_eq!(fills(&outputs), 1);
 }
@@ -121,7 +121,7 @@ fn fok_market_buy_stops_where_quote_runs_out() {
 	h.place(limit(acct(2), Side::Sell, 50, 3, 1));
 	let outputs = h.place(fok_market(acct(1), Side::Buy, 3, 1));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.balance(&acct(1), QUOTE).available, 1_200);
+	assert_eq!(h.free(acct(1), QUOTE), 1_200);
 	let outputs = h.place(fok_market(acct(1), Side::Buy, 2, 2));
 	assert_eq!(fills(&outputs), 1);
 }
@@ -131,8 +131,8 @@ fn fok_never_rests() {
 	let mut h = funded();
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, 1, 1));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.open_orders().count(), 0);
-	assert_eq!(h.engine.balance(&acct(1), QUOTE).locked, 0);
+	assert_eq!(h.matcher.open_orders().count(), 0);
+	assert_eq!(h.held(acct(1), QUOTE), 0);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn fok_depth_walk_bounded_by_fill_limit() {
 	}
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, makers, 1));
 	assert!(is_fok_reject(&outputs));
-	assert_eq!(h.engine.open_orders().count(), makers as usize);
+	assert_eq!(h.matcher.open_orders().count(), makers as usize);
 	let outputs = h.place(fok(acct(1), Side::Buy, 51, MAX_FILLS_PER_ORDER as u64, 2));
 	assert_eq!(fills(&outputs), MAX_FILLS_PER_ORDER);
 }

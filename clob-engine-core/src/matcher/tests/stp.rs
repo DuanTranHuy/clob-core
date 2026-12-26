@@ -1,13 +1,12 @@
 use super::*;
 use crate::{
-	BatchBuilder, BatchLimits, CancelReason, Fill, PlaceOrder, RejectReason, TimeInForce,
-	MAX_FILLS_PER_ORDER,
+	BatchBuilder, BatchLimits, CancelReason, Fill, Input, Record, RejectReason, MAX_FILLS_PER_ORDER,
 };
 
 /// Market 0 (reference 50, band 10%, cap 2_000); accounts 1 and 2 hold plenty of both assets.
 fn funded() -> Harness {
 	let mut h = Harness::listed();
-	h.apply(Input::MarketUpdated {
+	h.apply(MatcherInput::MarketUpdated {
 		id: 0,
 		config: MarketConfig {
 			max_open_orders: 2_000,
@@ -46,7 +45,7 @@ fn self_cancels(outputs: &[Output]) -> Vec<u64> {
 }
 
 fn reference(h: &Harness) -> u64 {
-	h.engine.market(0).expect("market 0").reference_price_ticks
+	h.matcher.market(0).expect("market 0").reference_price_ticks
 }
 
 #[test]
@@ -61,9 +60,9 @@ fn stp_cancels_resting_own_order_and_continues() {
 	};
 	let own_id = *own_id;
 	h.place(limit(acct(2), Side::Sell, 51, 2, 1));
-	let base_before = h.engine.balance(&acct(1), BASE);
+	let base_before = h.balance(acct(1), BASE);
 	assert_eq!(base_before.locked, 200);
-	let fees_before = h.engine.balance(&FEES, BASE);
+	let fees_before = h.matcher.accrued(&FEES, BASE);
 
 	let outputs = h.place(limit(acct(1), Side::Buy, 51, 2, 2));
 
@@ -83,7 +82,7 @@ fn stp_cancels_resting_own_order_and_continues() {
 	assert_eq!(traded[0].taker, acct(1));
 	assert_eq!(traded[0].price_ticks, 51);
 	// The maker lock is released: nothing locked on the base side, the lots are back.
-	let base_after = h.engine.balance(&acct(1), BASE);
+	let base_after = h.balance(acct(1), BASE);
 	assert_eq!(base_after.locked, 0);
 	// Bought 2 lots (200 base, less the 20 bps taker fee in base) and got the 200 lock back.
 	assert_eq!(
@@ -92,10 +91,10 @@ fn stp_cancels_resting_own_order_and_continues() {
 	);
 	// The self-cancel itself paid no fee.
 	assert_eq!(
-		h.engine.balance(&FEES, BASE).available - fees_before.available,
+		h.matcher.accrued(&FEES, BASE) - fees_before,
 		traded[0].buyer_fee()
 	);
-	assert_eq!(h.engine.open_orders().count(), 0);
+	assert_eq!(h.matcher.open_orders().count(), 0);
 }
 
 #[test]
@@ -124,7 +123,7 @@ fn stp_not_counted_in_fill_limit() {
 			..
 		}
 	)));
-	assert_eq!(h.engine.open_orders().count(), 0);
+	assert_eq!(h.matcher.open_orders().count(), 0);
 }
 
 #[test]
@@ -157,7 +156,7 @@ fn post_only_crossing_own_order_rejected_would_cross() {
 		}]
 	));
 	// The account's own order stays.
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), 1);
 }
 
 #[test]
@@ -175,9 +174,9 @@ fn stp_market_order_against_only_own_orders_unfilled() {
 			..
 		})
 	));
-	assert_eq!(h.engine.open_orders().count(), 0);
-	assert_eq!(h.engine.balance(&acct(1), BASE).locked, 0);
-	assert_eq!(h.engine.balance(&acct(1), QUOTE).locked, 0);
+	assert_eq!(h.matcher.open_orders().count(), 0);
+	assert_eq!(h.held(acct(1), BASE), 0);
+	assert_eq!(h.held(acct(1), QUOTE), 0);
 }
 
 #[test]
@@ -192,7 +191,7 @@ fn batch_builder_sees_no_delta_for_a_self_cancel() {
 		let record = Record {
 			seq,
 			timestamp: 0,
-			input: Input::TreasurySet { account: TREASURY },
+			input: Input::RunTriggeredStop,
 		};
 		builder.observe(&record, outputs).expect("observed");
 	}

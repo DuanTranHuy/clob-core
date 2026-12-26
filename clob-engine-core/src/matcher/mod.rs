@@ -1,0 +1,306 @@
+//! The single-threaded matching state machine: the books and the funds of open orders, with
+//! no accounts, nonces, or signers. `Matcher::apply` takes records in `seq` order and returns
+//! what happened. It never does I/O and never reads a clock.
+
+mod cancel;
+mod legs;
+mod markets;
+mod open_counts;
+mod orders;
+mod place;
+mod pool;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+	engine::OpenCounts, hash::keccak256, input::EngineMode, AccountId, BalanceError, FillCap,
+	GroupId, Market, Message, Order, OrderId, Output, Return, Source, Timestamp,
+};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, Root, Seq};
+use legs::LegTally;
+use pool::Pool;
+use scale_codec::{Decode, Encode};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One record of a matcher's journal.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct MatcherRecord {
+	/// Journal sequence number, strictly increasing by one per record.
+	pub seq: Seq,
+	/// Unix milliseconds assigned when the record was sequenced.
+	pub timestamp: Timestamp,
+	/// What happened.
+	pub input: MatcherInput,
+}
+
+/// What a matcher reacts to.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum MatcherInput {
+	/// A message from a ledger, which already checked the signer, the nonce, and the expiry.
+	Message {
+		/// The ledger record that sent it.
+		source: Source,
+		/// The message.
+		message: Message,
+	},
+	/// The chain listed a market.
+	MarketCreated {
+		/// The new market.
+		id: MarketId,
+		/// Its trading rules.
+		config: MarketConfig,
+		/// The reference price until the first trade, in ticks.
+		initial_price_ticks: u64,
+	},
+	/// The chain changed a market's rules. Its assets, tick size, and lot size are fixed.
+	MarketUpdated {
+		/// The market.
+		id: MarketId,
+		/// Its new trading rules.
+		config: MarketConfig,
+	},
+	/// The chain changed the exchange mode.
+	ModeChanged {
+		/// The new mode.
+		mode: EngineMode,
+	},
+	/// Fees of later fills go to this account.
+	FeeAccountSet {
+		/// The new fee account.
+		account: AccountId,
+	},
+	/// Nothing but the seq and the time.
+	Advance,
+}
+
+/// What one record caused.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+	/// Events, in the order they happened.
+	pub outputs: Vec<Output>,
+	/// What goes back to the ledgers: the credits by `(account, asset)`, then the closed legs
+	/// by `(account, market)`.
+	pub returns: Vec<Return>,
+}
+
+/// A record the matcher cannot apply. Every variant but `Unsupported` means the journal
+/// disagrees with the matcher's state (or the matcher has a bug), so an `Err` is fatal: the
+/// caller stops applying records and alerts. Replaying the journal reproduces the same error
+/// at the same `seq`.
+///
+/// A record that is refused leaves the state as it was, `last_seq` included. Only an error
+/// that shows a bug (`BookCorrupt`, or a balance that does not add up) can come after the
+/// state changed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MatcherError {
+	/// The record's seq is not `last_seq + 1`.
+	#[error("expected seq {expected}, got {got}")]
+	SeqGap {
+		/// `last_seq + 1`.
+		expected: Seq,
+		/// The record's seq.
+		got: Seq,
+	},
+	/// The record's timestamp is before the last record's.
+	#[error("timestamp {got} is earlier than {last}")]
+	TimeWentBack {
+		/// The last record's timestamp.
+		last: Timestamp,
+		/// The record's timestamp.
+		got: Timestamp,
+	},
+	/// `MarketCreated` for an id already listed.
+	#[error("market {0} already exists")]
+	MarketExists(MarketId),
+	/// An input or resting order names a market that is not listed.
+	#[error("market {0} is unknown")]
+	UnknownMarket(MarketId),
+	/// `MarketCreated` or `MarketUpdated` with a config or price the chain would not accept.
+	#[error("market {0} has an invalid config or price")]
+	InvalidMarket(MarketId),
+	/// `MarketUpdated` changes a field that is fixed at listing.
+	#[error("market {0} update changes its assets, tick size, or lot size")]
+	MarketChanged(MarketId),
+	/// The book and the order index disagree.
+	#[error("order {0} is on a book but not in the order index")]
+	BookCorrupt(OrderId),
+	/// A balance change the state cannot take, such as funds that would bring what the
+	/// matcher holds of an asset above `u128::MAX`.
+	#[error(transparent)]
+	Balance(#[from] BalanceError),
+	/// An amount does not fit its type.
+	#[error("arithmetic overflow")]
+	Overflow,
+	/// A message at or below the last one applied from its group.
+	#[error("message {got} of group {from} is not after {applied}, the last one applied")]
+	StaleMessage {
+		/// The sending group.
+		from: GroupId,
+		/// The sender's seq of the last message applied.
+		applied: Seq,
+		/// The sender's seq of the refused message.
+		got: Seq,
+	},
+	/// The record at this seq carries a message the matcher does not handle yet.
+	#[error("the message of record {0} is not supported yet")]
+	Unsupported(Seq),
+}
+
+/// The books and the funds of open orders. Every collection is ordered, so the SCALE encoding,
+/// and therefore `state_hash`, depends only on the state, never on history or hashing seeds.
+///
+/// Funds come in with a [`Message`] and leave as [`Return::Credit`]. After every record the
+/// matcher holds only what open orders lock and the fees not yet paid out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+pub struct Matcher {
+	last_seq: Seq,
+	last_timestamp: Timestamp,
+	mode: EngineMode,
+	fee_account: Option<AccountId>,
+	markets: BTreeMap<MarketId, Market>,
+	pool: Pool,
+	orders: BTreeMap<OrderId, Order>,
+	/// Resting orders by account.
+	by_account: BTreeSet<(AccountId, OrderId)>,
+	/// Resting orders by the nonce they were placed with.
+	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	/// The seq of the last message applied from each group.
+	applied: BTreeMap<GroupId, Seq>,
+	/// `by_account` grouped by market. Derived, so it is left out of the encoding; see
+	/// `open_counts`.
+	#[codec(skip)]
+	open_counts: OpenCounts,
+	/// Empty between records.
+	#[codec(skip)]
+	legs: LegTally,
+	/// Configuration of the journal, not state: left out of the encoding (and of
+	/// `state_hash`). Whoever replays the records sets it with `with_fill_cap`.
+	#[codec(skip)]
+	fill_cap: FillCap,
+}
+
+impl Matcher {
+	/// The same state with another fill cap. Set it before the first record: a matcher that
+	/// replays a journal must match with the cap the journal was written with.
+	pub fn with_fill_cap(self, fill_cap: FillCap) -> Matcher {
+		Matcher { fill_cap, ..self }
+	}
+
+	/// Applies one record. `record.seq` must be `last_seq() + 1` (so the first record is 1)
+	/// and timestamps must not go backwards.
+	pub fn apply(&mut self, record: &MatcherRecord) -> Result<Applied, MatcherError> {
+		let expected = self.last_seq.checked_add(1).ok_or(MatcherError::Overflow)?;
+		if record.seq != expected {
+			return Err(MatcherError::SeqGap {
+				expected,
+				got: record.seq,
+			});
+		}
+		if record.timestamp < self.last_timestamp {
+			return Err(MatcherError::TimeWentBack {
+				last: self.last_timestamp,
+				got: record.timestamp,
+			});
+		}
+		let outputs = self.dispatch(record)?;
+		let mut returns = self.pool.sweep();
+		returns.extend(self.legs.take_closed()?);
+		self.last_seq = record.seq;
+		self.last_timestamp = record.timestamp;
+		Ok(Applied { outputs, returns })
+	}
+
+	fn dispatch(&mut self, record: &MatcherRecord) -> Result<Vec<Output>, MatcherError> {
+		match &record.input {
+			MatcherInput::Message { source, message } => {
+				return self.message(record.seq, *source, message);
+			}
+			MatcherInput::MarketCreated {
+				id,
+				config,
+				initial_price_ticks,
+			} => self.market_created(*id, config, *initial_price_ticks)?,
+			MatcherInput::MarketUpdated { id, config } => self.market_updated(*id, config)?,
+			MatcherInput::ModeChanged { mode } => self.mode_changed(*mode),
+			MatcherInput::FeeAccountSet { account } => self.fee_account = Some(*account),
+			MatcherInput::Advance => {}
+		}
+		Ok(Vec::new())
+	}
+
+	/// Applies a message, which must be newer than the last one from its group.
+	fn message(
+		&mut self,
+		seq: Seq,
+		source: Source,
+		message: &Message,
+	) -> Result<Vec<Output>, MatcherError> {
+		let applied = self.applied(source.from);
+		if source.seq <= applied {
+			return Err(MatcherError::StaleMessage {
+				from: source.from,
+				applied,
+				got: source.seq,
+			});
+		}
+		let outputs = match message {
+			Message::Place { order, funds } => {
+				self.pool.attach(&order.account, *funds)?;
+				self.legs.opened(order.account, order.market)?;
+				self.place_order(seq, order, *funds)?
+			}
+			Message::PlaceStop { .. }
+			| Message::Amend { .. }
+			| Message::Cancel { .. }
+			| Message::CancelAll { .. }
+			| Message::ReleaseFor { .. } => return Err(MatcherError::Unsupported(seq)),
+		};
+		self.applied.insert(source.from, source.seq);
+		Ok(outputs)
+	}
+
+	/// Keccak-256 of the SCALE-encoded state. Equal states have equal hashes.
+	pub fn state_hash(&self) -> Root {
+		keccak256(&self.encode())
+	}
+
+	/// The seq of the last applied record; 0 before the first.
+	pub fn last_seq(&self) -> Seq {
+		self.last_seq
+	}
+
+	/// The sender's seq of the last message applied from group `from`; 0 before the first.
+	pub fn applied(&self, from: GroupId) -> Seq {
+		self.applied.get(&from).copied().unwrap_or(0)
+	}
+
+	/// What the open orders of `account` lock in `asset`.
+	pub fn held(&self, account: &AccountId, asset: AssetKind) -> u128 {
+		self.pool.locked(account, asset)
+	}
+
+	/// The fees in `asset` that wait for `fee_account`.
+	pub fn accrued(&self, fee_account: &AccountId, asset: AssetKind) -> u128 {
+		self.pool.accrued(fee_account, asset)
+	}
+
+	/// Market `id`, if listed.
+	pub fn market(&self, id: MarketId) -> Option<&Market> {
+		self.markets.get(&id)
+	}
+
+	/// Every listed market, by id.
+	pub fn markets(&self) -> impl Iterator<Item = (MarketId, &Market)> {
+		self.markets.iter().map(|(id, market)| (*id, market))
+	}
+
+	/// Resting order `id`, if it still rests.
+	pub fn order(&self, id: OrderId) -> Option<&Order> {
+		self.orders.get(&id)
+	}
+
+	/// Every resting order, by id.
+	pub fn open_orders(&self) -> impl Iterator<Item = &Order> {
+		self.orders.values()
+	}
+}

@@ -44,18 +44,18 @@ pub(super) struct Accepted {
 
 /// The incoming side of the match loop: a new order, or a resting order that an amend sends
 /// through matching again under its old id and nonce.
-pub(super) struct Taker {
-	pub(super) id: OrderId,
-	pub(super) account: AccountId,
-	pub(super) market: MarketId,
-	pub(super) side: Side,
-	pub(super) kind: OrderKind,
-	pub(super) tif: TimeInForce,
-	pub(super) price_ticks: u64,
+pub(crate) struct Taker {
+	pub(crate) id: OrderId,
+	pub(crate) account: AccountId,
+	pub(crate) market: MarketId,
+	pub(crate) side: Side,
+	pub(crate) kind: OrderKind,
+	pub(crate) tif: TimeInForce,
+	pub(crate) price_ticks: u64,
 	/// The nonce the order was placed with.
-	pub(super) nonce: u64,
+	pub(crate) nonce: u64,
 	/// The seq of the record being applied: where the rest queues if it rests.
-	pub(super) priority: Seq,
+	pub(crate) priority: Seq,
 }
 
 fn rejected(order: &PlaceOrder, reason: RejectReason) -> Vec<Output> {

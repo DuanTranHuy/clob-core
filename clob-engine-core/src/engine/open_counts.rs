@@ -12,7 +12,7 @@ use clob_primitives::MarketId;
 use scale_codec::{Decode, Error, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) type OpenCounts = BTreeMap<(AccountId, MarketId), u32>;
+pub(crate) type OpenCounts = BTreeMap<(AccountId, MarketId), u32>;
 
 impl Engine {
 	/// How many slots of `market`'s open-order cap `account` holds: its resting orders plus
