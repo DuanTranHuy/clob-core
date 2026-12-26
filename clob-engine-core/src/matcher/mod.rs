@@ -3,6 +3,7 @@
 //! what happened. It never does I/O and never reads a clock.
 
 mod cancel;
+mod fees;
 mod legs;
 mod markets;
 mod open_counts;
@@ -17,6 +18,7 @@ use crate::{
 	GroupId, Market, Message, Order, OrderId, Output, Return, Source, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Root, Seq};
+pub use fees::FeeInterval;
 use legs::LegTally;
 use pool::Pool;
 use scale_codec::{Decode, Encode};
@@ -78,15 +80,17 @@ pub enum MatcherInput {
 pub struct Applied {
 	/// Events, in the order they happened.
 	pub outputs: Vec<Output>,
-	/// What goes back to the ledgers: the credits by `(account, asset)`, then the closed legs
-	/// by `(account, market)`.
+	/// What goes back to the ledgers: one credit per `(account, asset)`, in that order, then
+	/// the closed legs by `(account, market)`. A credit to a fee account holds the fees paid
+	/// out with this record.
 	pub returns: Vec<Return>,
 }
 
-/// A record the matcher cannot apply. Every variant but `Unsupported` means the journal
-/// disagrees with the matcher's state (or the matcher has a bug), so an `Err` is fatal: the
-/// caller stops applying records and alerts. Replaying the journal reproduces the same error
-/// at the same `seq`.
+/// A record the matcher cannot apply. It means the journal disagrees with the matcher's state,
+/// or the matcher has a bug, with two exceptions: `Unsupported`, and `Balance` with
+/// [`BalanceError::Overflow`] for funds that would bring what the matcher holds of an asset
+/// above `u128::MAX` (see [`Matcher`]). Every `Err` is fatal: the caller stops applying records
+/// and alerts. Replaying the journal reproduces the same error at the same `seq`.
 ///
 /// A record that is refused leaves the state as it was, `last_seq` included. Only an error
 /// that shows a bug (`BookCorrupt`, or a balance that does not add up) can come after the
@@ -150,7 +154,11 @@ pub enum MatcherError {
 /// and therefore `state_hash`, depends only on the state, never on history or hashing seeds.
 ///
 /// Funds come in with a [`Message`] and leave as [`Return::Credit`]. After every record the
-/// matcher holds only what open orders lock and the fees not yet paid out.
+/// matcher holds only what open orders lock and the fees not yet paid out, which leave once
+/// per [`FeeInterval`].
+///
+/// List only assets whose whole supply fits `u128` in their smallest units. The matcher adds
+/// up all it holds of an asset and refuses funds that would overflow that sum.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
 pub struct Matcher {
 	last_seq: Seq,
@@ -177,6 +185,10 @@ pub struct Matcher {
 	/// `state_hash`). Whoever replays the records sets it with `with_fill_cap`.
 	#[codec(skip)]
 	fill_cap: FillCap,
+	/// Configuration like `fill_cap`. Whoever replays the records sets it with
+	/// `with_fee_interval`.
+	#[codec(skip)]
+	fee_interval: FeeInterval,
 }
 
 impl Matcher {
@@ -203,7 +215,8 @@ impl Matcher {
 			});
 		}
 		let outputs = self.dispatch(record)?;
-		let mut returns = self.pool.sweep();
+		self.release_due_fees(record.timestamp)?;
+		let mut returns = self.pool.sweep()?;
 		returns.extend(self.legs.take_closed()?);
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
@@ -249,11 +262,11 @@ impl Matcher {
 				self.legs.opened(order.account, order.market)?;
 				self.place_order(seq, order, *funds)?
 			}
-			Message::PlaceStop { .. }
-			| Message::Amend { .. }
-			| Message::Cancel { .. }
-			| Message::CancelAll { .. }
-			| Message::ReleaseFor { .. } => return Err(MatcherError::Unsupported(seq)),
+			Message::Cancel { cancel } => self.cancel(cancel)?,
+			Message::CancelAll { cancel } => self.cancel_all(cancel)?,
+			Message::PlaceStop { .. } | Message::Amend { .. } | Message::ReleaseFor { .. } => {
+				return Err(MatcherError::Unsupported(seq));
+			}
 		};
 		self.applied.insert(source.from, source.seq);
 		Ok(outputs)

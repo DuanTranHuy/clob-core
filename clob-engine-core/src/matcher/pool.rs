@@ -106,6 +106,14 @@ impl Pool {
 		Ok(())
 	}
 
+	/// Makes every accrued fee available to its fee account, for the next sweep to send away.
+	pub(super) fn release_accrued(&mut self) -> Result<(), BalanceError> {
+		for ((fee_account, asset), amount) in std::mem::take(&mut self.accrued) {
+			self.credit(&fee_account, asset, amount)?;
+		}
+		Ok(())
+	}
+
 	/// What `account` has locked in `asset`.
 	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.balances.get(account, asset).locked
@@ -120,38 +128,42 @@ impl Pool {
 	}
 
 	/// Sends away everything available, as one credit per `(account, asset)` in that order.
-	pub(super) fn sweep(&mut self) -> Vec<Return> {
+	/// It takes exactly what is there, so an error shows a bug.
+	pub(super) fn sweep(&mut self) -> Result<Vec<Return>, BalanceError> {
 		let mut credits = Vec::new();
 		for (account, asset) in std::mem::take(&mut self.touched) {
 			let amount = self.balances.get(&account, asset).available;
-			// The debit takes exactly what is there, so it cannot fail.
-			if amount == 0 || self.debit(&account, asset, amount).is_err() {
+			if amount == 0 {
 				continue;
 			}
-			self.lower_total(asset, amount);
+			self.debit(&account, asset, amount)?;
+			self.lower_total(asset, amount)?;
 			credits.push(Return::Credit {
 				account,
 				asset,
 				amount,
 			});
 		}
-		credits
+		Ok(credits)
 	}
 
-	/// Zero totals are not stored, so pools with equal money are equal.
-	fn lower_total(&mut self, asset: AssetKind, amount: u128) {
-		// A total is never below one of its parts.
+	/// Takes what left the pool off its total. Fails if the total is below that part of it,
+	/// which only a bug can cause. Zero totals are not stored, so pools with equal money are
+	/// equal.
+	fn lower_total(&mut self, asset: AssetKind, amount: u128) -> Result<(), BalanceError> {
 		let left = self
 			.totals
 			.get(&asset)
 			.copied()
 			.unwrap_or(0)
-			.saturating_sub(amount);
+			.checked_sub(amount)
+			.ok_or(BalanceError::InsufficientAvailable)?;
 		if left == 0 {
 			self.totals.remove(&asset);
 		} else {
 			self.totals.insert(asset, left);
 		}
+		Ok(())
 	}
 
 	/// Panics unless nothing is available and the totals are what a recount gives.
@@ -170,9 +182,30 @@ impl Pool {
 		assert_eq!(self.totals, counted);
 	}
 
-	/// Everything held of `asset`, locked and accrued.
+	/// Everything held of each asset, locked and accrued.
 	#[cfg(test)]
-	pub(super) fn total_of(&self, asset: AssetKind) -> u128 {
-		self.totals.get(&asset).copied().unwrap_or(0)
+	pub(super) fn totals(&self) -> &BTreeMap<AssetKind, u128> {
+		&self.totals
+	}
+
+	/// Every fee that waits, by `(fee account, asset)`.
+	#[cfg(test)]
+	pub(super) fn accruals(&self) -> &BTreeMap<(AccountId, AssetKind), u128> {
+		&self.accrued
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Only a bug can bring a total below its parts. The sweep must say so, not hide it.
+	#[test]
+	fn sweep_reports_a_total_below_its_parts() {
+		let (account, asset) = (AccountId([1; 20]), AssetKind::Native);
+		let mut pool = Pool::default();
+		pool.attach(&account, Funds { asset, amount: 5 }).unwrap();
+		pool.totals.insert(asset, 4);
+		assert_eq!(pool.sweep(), Err(BalanceError::InsufficientAvailable));
 	}
 }

@@ -2,7 +2,6 @@ mod agents;
 mod amend;
 mod cancel;
 mod cancel_all_timing;
-mod cap_timing;
 mod caps;
 mod cascade;
 mod chain;

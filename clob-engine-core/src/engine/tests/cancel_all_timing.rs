@@ -1,14 +1,14 @@
 //! The cost of one cancel-all. It is a single record, applied in one step so that it cancels
 //! exactly what is open when it applies; the matching thread serves nobody else meanwhile.
 //! The step must therefore stay linear in what the account has open, with a small constant,
-//! wherever its orders rest and wherever its stops wait.
+//! wherever its stops wait. The matcher's file of the same name measures resting orders.
 //!
 //! `cancel_all_stays_linear` runs with every test and fails on a cost far above linear. The
 //! numbers come from the timing run, by hand:
 //!
 //! `cargo test --release -p clob-engine-core cancel_all_timing -- --ignored --nocapture`
 
-use super::{cap_timing::loaded, stops::stop, *};
+use super::{stops::stop, *};
 use crate::{engine::nonces::MAX_WALLET_NONCE_LEAD_MS, CancelAll, OrderId, StopKind};
 use std::{
 	collections::VecDeque,
@@ -26,7 +26,7 @@ fn cancel_all(account: AccountId, now: Timestamp) -> Input {
 }
 
 /// Applies account 1's cancel-all as the next record and returns how long it took. Panics
-/// unless it cancelled `expected` orders and stops.
+/// unless it cancelled `expected` stops.
 fn timed_cancel_all(engine: &mut Engine, expected: u64) -> Duration {
 	let now = engine.last_timestamp();
 	let record = Record {
@@ -126,16 +126,11 @@ fn best_of<T: Ord>(runs: usize, mut measure: impl FnMut() -> T) -> Option<T> {
 
 /// A tripwire, not a benchmark: 20,000 cancels measure a few milliseconds in a release
 /// build, and the limit leaves room for a debug build on a busy machine. A cost that grows
-/// with the square of the account's orders, or with the length of the triggered queue,
-/// lands far above it: the queue walk this replaced took seconds here in a debug build.
+/// with the length of the triggered queue lands far above it: the queue walk this replaced
+/// took seconds here in a debug build.
 #[test]
 fn cancel_all_stays_linear() {
 	const LIMIT: Duration = Duration::from_millis(750);
-	let resting = best_of(2, || {
-		let (mut engine, _) = loaded(8, 2_500);
-		timed_cancel_all(&mut engine, 20_000)
-	});
-	assert!(resting < Some(LIMIT), "20,000 resting orders: {resting:?}");
 	let queued_stops = best_of(2, || {
 		let (mut engine, _) = queued(20_000);
 		timed_cancel_all(&mut engine, 20_000)
@@ -149,23 +144,6 @@ fn cancel_all_stays_linear() {
 #[test]
 #[ignore = "timing, run by hand"]
 fn cancel_all_timing() {
-	for (label, markets, per_market) in [
-		("200 resting orders in 1 market", 1, 200),
-		("5,000 resting orders over 25 markets", 25, 200),
-		("20,000 resting orders over 100 markets", 100, 200),
-		("20,000 resting orders in 1 market", 1, 20_000),
-	] {
-		let orders = u64::from(markets) * per_market;
-		let best = best_of(5, || {
-			let (mut engine, _) = loaded(markets, per_market);
-			timed_cancel_all(&mut engine, orders)
-		})
-		.unwrap_or_default();
-		println!(
-			"cancel-all of {label}: {best:?} ({} ns per order)",
-			best.as_nanos() / u128::from(orders)
-		);
-	}
 	for per_account in [200, 5_000, 20_000] {
 		let (engine, ids) = queued(per_account);
 		let walked = best_of(3, || queue_walks(&engine, &ids)).unwrap_or_default();

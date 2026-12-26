@@ -171,7 +171,7 @@ pub use input::{
 	Amend, ApproveAgent, CancelAll, CancelOrder, CancelTarget, EngineMode, Input, PlaceOrder,
 	PlaceStop, Record, RevokeAgent,
 };
-pub use matcher::{Applied, Matcher, MatcherError, MatcherInput, MatcherRecord};
+pub use matcher::{Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
 pub use message::{Funds, GroupId, Message, Return, Source};
 pub(crate) use nonce::NonceWindow;
 pub use output::{CancelReason, Fill, Output, RejectReason};

@@ -111,3 +111,20 @@ fn cap_checked_before_matching() {
 		before.matcher.open_orders().count()
 	);
 }
+
+#[test]
+fn cap_frees_slot_after_fill_or_cancel() {
+	let mut h = capped();
+	let first = h.next_seq();
+	full(&mut h);
+	// Cancel frees one slot.
+	h.cancel(cancel_order(acct(1), 0, CancelTarget::Id(first)));
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), 1);
+	h.place(limit(acct(1), Side::Buy, 39, 1, 3));
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), CAP);
+	// A full fill frees one too: account 2 sells into the best bid (41).
+	h.place(limit(acct(2), Side::Sell, 41, 1, 1));
+	assert_eq!(h.matcher.open_order_count(&acct(1), 0), 1);
+	let outputs = h.place(limit(acct(1), Side::Buy, 38, 1, 4));
+	assert!(matches!(outputs.last(), Some(Output::OrderRested { .. })));
+}

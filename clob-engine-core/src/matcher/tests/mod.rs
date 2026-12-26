@@ -1,17 +1,22 @@
 mod band;
+mod cancel;
+mod cancel_all_timing;
+mod cap_timing;
 mod caps;
+mod fees;
 mod fok;
 mod huge_tick;
 mod markets;
 mod messages;
+mod open_counts;
 mod place;
 mod stp;
 
-use super::{pool::Pool, Applied, Matcher, MatcherError, MatcherInput, MatcherRecord};
+use super::{pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput, MatcherRecord};
 use crate::{
 	lock::{order_funds, OrderFunds},
-	AccountId, Balance, Funds, Message, OrderKind, Output, PlaceOrder, Return, Side, Signer,
-	Source, TimeInForce, Timestamp,
+	AccountId, Balance, CancelAll, CancelOrder, CancelTarget, Funds, Message, OrderKind, Output,
+	PlaceOrder, Return, Side, Signer, Source, TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
 use std::collections::BTreeMap;
@@ -81,6 +86,58 @@ fn market(account: AccountId, side: Side, qty_lots: u64, nonce: u64) -> PlaceOrd
 	}
 }
 
+fn cancel_order(account: AccountId, market: MarketId, target: CancelTarget) -> CancelOrder {
+	CancelOrder {
+		account,
+		market,
+		target,
+		signer: Signer::Account,
+	}
+}
+
+/// The matcher does not read its nonce.
+fn cancel_all(account: AccountId, market: Option<MarketId>) -> CancelAll {
+	CancelAll {
+		account,
+		market,
+		nonce: 0,
+		signer: Signer::Account,
+	}
+}
+
+fn credit(account: AccountId, asset: AssetKind, amount: u128) -> Return {
+	Return::Credit {
+		account,
+		asset,
+		amount,
+	}
+}
+
+fn closed(account: AccountId, legs: u32) -> Return {
+	Return::Closed {
+		account,
+		market: 0,
+		legs,
+	}
+}
+
+fn quote(amount: u128) -> Funds {
+	Funds {
+		asset: QUOTE,
+		amount,
+	}
+}
+
+/// Market 0 listed; accounts 1, 2, and 3 hold 100_000 of both assets.
+fn funded() -> Harness {
+	let mut h = Harness::listed();
+	for n in 1..=3 {
+		h.deposit(acct(n), QUOTE, 100_000);
+		h.deposit(acct(n), BASE, 100_000);
+	}
+	h
+}
+
 /// A message from `LEDGER`'s record `seq`.
 fn message(seq: Seq, message: Message) -> MatcherInput {
 	MatcherInput::Message {
@@ -99,6 +156,7 @@ struct Harness {
 	legs: BTreeMap<(AccountId, MarketId), u32>,
 	seq: Seq,
 	now: Timestamp,
+	fee_interval: u64,
 }
 
 impl Harness {
@@ -109,6 +167,17 @@ impl Harness {
 			legs: BTreeMap::new(),
 			seq: 0,
 			now: 1_000,
+			fee_interval: 1_000,
+		}
+	}
+
+	/// The same with fees paid out every `ms` milliseconds.
+	fn with_fee_interval(self, ms: u64) -> Self {
+		let interval = FeeInterval::new(ms).expect("not zero");
+		Self {
+			matcher: self.matcher.with_fee_interval(interval),
+			fee_interval: ms,
+			..self
 		}
 	}
 
@@ -121,8 +190,9 @@ impl Harness {
 	}
 
 	/// Every record any test applies also checks what holds after each record: a refused one
-	/// changed nothing; an applied one left nothing free, and its returns are in order and
-	/// bring the money and the open legs of the ledger's side up to date.
+	/// changed nothing; an applied one left nothing free, its returns are in order and bring
+	/// the money and the open legs of the ledger's side up to date, and fees leave when they
+	/// are due.
 	fn try_apply(&mut self, input: MatcherInput) -> Result<Applied, MatcherError> {
 		let record = MatcherRecord {
 			seq: self.seq + 1,
@@ -136,6 +206,7 @@ impl Harness {
 		self.matcher.pool.assert_swept();
 		self.matcher.assert_open_counts();
 		assert_eq!(self.matcher.legs, Default::default());
+		self.check_money(&before, &record, &applied.returns);
 		self.receive(&applied.returns);
 		assert_eq!(
 			self.legs, self.matcher.open_counts,
@@ -148,6 +219,45 @@ impl Harness {
 
 	fn apply(&mut self, input: MatcherInput) -> Applied {
 		self.try_apply(input).expect("record applies")
+	}
+
+	/// What came in with the record and did not go out with its returns is in the pool. The
+	/// first record of an interval pays every accrual, and no other record touches one.
+	fn check_money(&self, before: &Matcher, record: &MatcherRecord, returns: &[Return]) {
+		let mut expected = before.pool.totals().clone();
+		if let MatcherInput::Message {
+			message: Message::Place { funds, .. },
+			..
+		} = &record.input
+		{
+			*expected.entry(funds.asset).or_insert(0) += funds.amount;
+		}
+		let mut credits = BTreeMap::new();
+		for returned in returns {
+			if let Return::Credit {
+				account,
+				asset,
+				amount,
+			} = *returned
+			{
+				*expected.get_mut(&asset).expect("the pool held it") -= amount;
+				credits.insert((account, asset), amount);
+			}
+		}
+		expected.retain(|_, total| *total > 0);
+		assert_eq!(*self.matcher.pool.totals(), expected);
+
+		let accruals = self.matcher.pool.accruals();
+		let interval = |timestamp| timestamp / self.fee_interval;
+		let due = interval(record.timestamp) > interval(before.last_timestamp);
+		if due {
+			assert!(accruals.is_empty(), "unpaid: {accruals:?}");
+		}
+		let now_at = if due { &credits } else { accruals };
+		for (key, waiting) in before.pool.accruals() {
+			let there = now_at.get(key).copied().unwrap_or(0);
+			assert!(there >= *waiting, "{key:?}: {there} of {waiting}");
+		}
 	}
 
 	fn receive(&mut self, returns: &[Return]) {
@@ -227,7 +337,7 @@ impl Harness {
 			.filter(|((_, a), _)| *a == asset)
 			.map(|(_, amount)| amount)
 			.sum();
-		free + self.matcher.pool.total_of(asset)
+		free + self.matcher.pool.totals().get(&asset).copied().unwrap_or(0)
 	}
 
 	/// What the ledger attaches to `order`: its lock, or all free quote for a market buy.
@@ -261,6 +371,14 @@ impl Harness {
 	fn place(&mut self, order: PlaceOrder) -> Vec<Output> {
 		let funds = self.funds_of(&order);
 		self.send(order, funds).outputs
+	}
+
+	fn cancel(&mut self, cancel: CancelOrder) -> Applied {
+		self.apply(message(self.seq + 1, Message::Cancel { cancel }))
+	}
+
+	fn cancel_all(&mut self, cancel: CancelAll) -> Applied {
+		self.apply(message(self.seq + 1, Message::CancelAll { cancel }))
 	}
 
 	/// The seq the next record gets, which is also the id of an order it places.

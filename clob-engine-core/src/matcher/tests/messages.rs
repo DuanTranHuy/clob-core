@@ -2,43 +2,9 @@
 
 use super::*;
 use crate::{
-	input::EngineMode, Amend, BalanceError, CancelAll, CancelOrder, CancelReason, CancelTarget,
-	PlaceStop, RejectReason, StopKind,
+	input::EngineMode, Amend, BalanceError, CancelReason, PlaceStop, RejectReason, StopKind,
 };
 use proptest::prelude::*;
-
-fn credit(account: AccountId, asset: AssetKind, amount: u128) -> Return {
-	Return::Credit {
-		account,
-		asset,
-		amount,
-	}
-}
-
-fn closed(account: AccountId, legs: u32) -> Return {
-	Return::Closed {
-		account,
-		market: 0,
-		legs,
-	}
-}
-
-fn quote(amount: u128) -> Funds {
-	Funds {
-		asset: QUOTE,
-		amount,
-	}
-}
-
-/// Market 0 listed; accounts 1, 2, and 3 hold 100_000 of both assets.
-fn funded() -> Harness {
-	let mut h = Harness::listed();
-	for n in 1..=3 {
-		h.deposit(acct(n), QUOTE, 100_000);
-		h.deposit(acct(n), BASE, 100_000);
-	}
-	h
-}
 
 fn place(h: &mut Harness, order: PlaceOrder) -> Applied {
 	let funds = h.funds_of(&order);
@@ -424,18 +390,6 @@ fn other_messages_are_unsupported() {
 		expiry: u64::MAX,
 		signer,
 	};
-	let cancel = CancelOrder {
-		account,
-		market: 0,
-		target: CancelTarget::Nonce(1),
-		signer,
-	};
-	let all = CancelAll {
-		account,
-		market: None,
-		nonce: 3,
-		signer,
-	};
 	let seq = h.next_seq();
 	for unsupported in [
 		Message::PlaceStop {
@@ -450,8 +404,6 @@ fn other_messages_are_unsupported() {
 			base: 100,
 			quote: 500,
 		},
-		Message::Cancel { cancel },
-		Message::CancelAll { cancel: all },
 		Message::ReleaseFor {
 			withdraw_id: 1,
 			account,
@@ -575,6 +527,66 @@ fn any_order() -> impl Strategy<Value = (PlaceOrder, u128)> {
 		)
 }
 
+#[derive(Clone, Debug)]
+enum Op {
+	Place(PlaceOrder, u128),
+	/// Cancels the `pick`-th open order of the account, by id or by nonce.
+	Cancel {
+		account: u8,
+		pick: usize,
+		by_nonce: bool,
+	},
+	CancelAll {
+		account: u8,
+		market: Option<MarketId>,
+	},
+}
+
+fn any_op() -> impl Strategy<Value = Op> {
+	prop_oneof![
+		12 => any_order().prop_map(|(order, percent)| Op::Place(order, percent)),
+		3 => (1u8..=3, any::<usize>(), any::<bool>())
+			.prop_map(|(account, pick, by_nonce)| Op::Cancel { account, pick, by_nonce }),
+		1 => (1u8..=3, prop::option::of(0u32..=1))
+			.prop_map(|(account, market)| Op::CancelAll { account, market }),
+	]
+}
+
+fn run(h: &mut Harness, nonce: u64, op: Op) {
+	match op {
+		Op::Place(order, percent) => {
+			let order = PlaceOrder { nonce, ..order };
+			let due = h.funds_of(&order);
+			let amount = (due.amount * percent / 100).min(h.free(order.account, due.asset));
+			h.send(order, Funds { amount, ..due });
+		}
+		Op::Cancel {
+			account,
+			pick,
+			by_nonce,
+		} => {
+			let open: Vec<_> = h
+				.matcher
+				.open_orders()
+				.filter(|order| order.account == acct(account))
+				.collect();
+			let Some(order) = pick.checked_rem(open.len()).map(|i| *open[i]) else {
+				return;
+			};
+			let target = if by_nonce {
+				CancelTarget::Nonce(order.nonce)
+			} else {
+				CancelTarget::Id(order.id)
+			};
+			h.cancel(cancel_order(order.account, order.market, target));
+			assert!(h.matcher.order(order.id).is_none());
+		}
+		Op::CancelAll { account, market } => {
+			h.cancel_all(cancel_all(acct(account), market));
+		}
+	}
+}
+
 proptest! {
 	/// After every record nothing free is left in the matcher, every open leg is a resting
 	/// order (the harness checks both), what is held is exactly the locks of the open orders,
@@ -582,17 +594,15 @@ proptest! {
 	#[test]
 	fn nothing_free_remains_after_any_record(
 		fill_cap in 1usize..=4,
-		orders in prop::collection::vec(any_order(), 1..80),
+		fee_interval in 1u64..=40,
+		ops in prop::collection::vec(any_op(), 1..80),
 	) {
-		let mut h = funded();
+		let mut h = funded().with_fee_interval(fee_interval);
 		// Market 1 trades the same assets with a cap that is quickly reached.
 		h.apply(market_created(1, MarketConfig { max_open_orders: 2, ..config() }));
 		h.matcher = h.matcher.with_fill_cap(crate::FillCap::new(fill_cap).unwrap());
-		for (nonce, (order, percent)) in (1..).zip(orders) {
-			let order = PlaceOrder { nonce, ..order };
-			let due = h.funds_of(&order);
-			let amount = (due.amount * percent / 100).min(h.free(order.account, due.asset));
-			h.send(order, Funds { amount, ..due });
+		for (nonce, op) in (1..).zip(ops) {
+			run(&mut h, nonce, op);
 
 			let mut locks: BTreeMap<(AccountId, AssetKind), u128> = BTreeMap::new();
 			for order in h.matcher.open_orders() {

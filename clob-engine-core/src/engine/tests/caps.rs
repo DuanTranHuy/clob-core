@@ -1,5 +1,4 @@
 use super::*;
-use crate::{CancelOrder, CancelTarget};
 use scale_codec::{Decode, Encode};
 
 const CAP: u32 = 2;
@@ -29,28 +28,6 @@ fn full(h: &mut Harness) {
 	h.place(limit(acct(1), Side::Buy, 40, 1, 1));
 	h.place(limit(acct(1), Side::Buy, 41, 1, 2));
 	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
-}
-
-#[test]
-fn cap_frees_slot_after_fill_or_cancel() {
-	let mut h = capped();
-	let first = h.next_seq();
-	full(&mut h);
-	// Cancel frees one slot.
-	h.apply(Input::CancelOrder(CancelOrder {
-		account: acct(1),
-		market: 0,
-		target: CancelTarget::Id(first),
-		signer: Signer::Account,
-	}));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
-	h.place(limit(acct(1), Side::Buy, 39, 1, 3));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), CAP);
-	// A full fill frees one too: account 2 sells into the best bid (41).
-	h.place(limit(acct(2), Side::Sell, 41, 1, 1));
-	assert_eq!(h.engine.open_order_count(&acct(1), 0), 1);
-	let outputs = h.place(limit(acct(1), Side::Buy, 38, 1, 4));
-	assert!(matches!(outputs.last(), Some(Output::OrderRested { .. })));
 }
 
 #[test]
