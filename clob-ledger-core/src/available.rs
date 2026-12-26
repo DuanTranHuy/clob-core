@@ -2,7 +2,7 @@
 
 use clob_engine_core::{AccountId, BalanceError};
 use clob_primitives::AssetKind;
-use scale_codec::{Decode, Encode, Error, Input};
+use scale_codec::Encode;
 use std::collections::BTreeMap;
 
 /// Every free balance, keyed by `(account, asset)`, in the asset's smallest units. Zero
@@ -96,12 +96,14 @@ impl Available {
 	}
 }
 
-/// Refuses a stored zero, which `Encode` never writes.
-impl Decode for Available {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
-		let entries = BTreeMap::<(AccountId, AssetKind), u128>::decode(input)?;
+/// The fields of [`Available`] that are stored.
+pub(crate) type StoredAvailable = BTreeMap<(AccountId, AssetKind), u128>;
+
+impl Available {
+	/// Refuses a stored zero, which `Encode` never writes.
+	pub(crate) fn from_stored(entries: StoredAvailable) -> Result<Available, &'static str> {
 		if entries.values().any(|amount| *amount == 0) {
-			return Err("a zero balance is stored".into());
+			return Err("a zero balance is stored");
 		}
 		Ok(Available { entries })
 	}
@@ -110,6 +112,7 @@ impl Decode for Available {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use scale_codec::Decode;
 
 	const ALICE: AccountId = AccountId([1; 20]);
 	const BOB: AccountId = AccountId([2; 20]);
@@ -139,9 +142,10 @@ mod tests {
 		let entries = [(ALICE, AssetKind::Native, 5), (BOB, AssetKind::Native, 0)];
 		assert_eq!(a, Available::from_entries(&entries));
 		assert_eq!(a.encode(), b.encode());
-		assert_eq!(Available::decode(&mut &a.encode()[..]), Ok(a));
+		let stored = StoredAvailable::decode(&mut &a.encode()[..]).unwrap();
+		assert_eq!(Available::from_stored(stored), Ok(a));
 		let zero = BTreeMap::from([((ALICE, AssetKind::Native), 0u128)]);
-		assert!(Available::decode(&mut &zero.encode()[..]).is_err());
+		assert!(Available::from_stored(zero).is_err());
 	}
 
 	#[test]

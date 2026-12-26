@@ -41,7 +41,13 @@ pub fn decode_ledger_snapshot(
 	seq: Seq,
 	config: LedgerConfig,
 ) -> Result<Ledger, &'static str> {
-	let ledger: Ledger = frame::decode(LEDGER_SNAPSHOT_MAGIC, LEDGER_SNAPSHOT_VERSION, bytes, seq)?;
+	let ledger = frame::decode(
+		LEDGER_SNAPSHOT_MAGIC,
+		LEDGER_SNAPSHOT_VERSION,
+		bytes,
+		seq,
+		Ledger::from_stored,
+	)?;
 	if ledger.last_seq() != seq {
 		return Err("the state is at another seq");
 	}
@@ -70,7 +76,7 @@ pub fn encode_fused_snapshot(fused: &Fused) -> Result<Vec<u8>, FusedError> {
 /// Decodes and checks a snapshot that must hold the state after record `seq`: both halves, and
 /// that they belong together. Pass the configuration the journal is written with, as to
 /// [`Fused::new`]: a snapshot cannot tell if it is wrong. The error names the first check that
-/// failed.
+/// failed, and which half failed it.
 pub fn decode_fused_snapshot(
 	bytes: &[u8],
 	seq: Seq,
@@ -93,7 +99,49 @@ pub fn decode_fused_snapshot(
 		.and_then(|len| halves.split_at_checked(len))
 		.ok_or("shorter than its ledger")?;
 	Fused::join(
-		decode_ledger_snapshot(ledger, seq, Fused::ledger_config(withdraw_blocks))?,
-		decode_matcher_snapshot(matcher, seq, fill_cap, fee_interval)?,
+		decode_ledger_snapshot(ledger, seq, Fused::ledger_config(withdraw_blocks))
+			.map_err(in_the_ledger)?,
+		decode_matcher_snapshot(matcher, seq, fill_cap, fee_interval).map_err(in_the_matcher)?,
 	)
+}
+
+/// Names the ledger in an error that a snapshot of either half can have. Any other error is about
+/// something that only a ledger has.
+fn in_the_ledger(error: &'static str) -> &'static str {
+	match error {
+		"shorter than its header" => "the ledger's snapshot is shorter than its header",
+		"bad magic" => "the ledger's snapshot has a bad magic",
+		"unknown version" => "the ledger's snapshot has an unknown version",
+		"crc mismatch" => "the ledger's snapshot has a crc mismatch",
+		"taken at another seq" => "the ledger's snapshot was taken at another seq",
+		"state hash mismatch" => "the ledger's snapshot has a state hash mismatch",
+		"the state does not decode" => "the ledger's state does not decode",
+		"the state is not in its canonical encoding" => {
+			"the ledger's state is not in its canonical encoding"
+		}
+		"the state is at another seq" => "the ledger's state is at another seq",
+		"a market has an invalid config" => "a market of the ledger has an invalid config",
+		other => other,
+	}
+}
+
+/// The same for the matcher.
+fn in_the_matcher(error: &'static str) -> &'static str {
+	match error {
+		"shorter than its header" => "the matcher's snapshot is shorter than its header",
+		"bad magic" => "the matcher's snapshot has a bad magic",
+		"unknown version" => "the matcher's snapshot has an unknown version",
+		"crc mismatch" => "the matcher's snapshot has a crc mismatch",
+		"taken at another seq" => "the matcher's snapshot was taken at another seq",
+		"state hash mismatch" => "the matcher's snapshot has a state hash mismatch",
+		"the state does not decode" => "the matcher's state does not decode",
+		"the state is not in its canonical encoding" => {
+			"the matcher's state is not in its canonical encoding"
+		}
+		"the state is at another seq" => "the matcher's state is at another seq",
+		"a market has an invalid config or price" => {
+			"a market of the matcher has an invalid config or price"
+		}
+		other => other,
+	}
 }

@@ -1,39 +1,73 @@
 //! Reading a ledger back: the fields a snapshot holds, and what must hold of them.
 
-use super::{Ledger, LedgerConfig};
-use clob_engine_core::{AccountId, GroupId, Matcher};
-use clob_primitives::MarketId;
+use super::{AgentGrant, ChainCursor, Ledger, LedgerConfig, Payout, Waiting};
+use crate::{
+	available::{Available, StoredAvailable},
+	nonce::NonceWindow,
+};
+use clob_engine_core::{AccountId, AgentId, EngineMode, GroupId, Matcher, Timestamp};
+use clob_primitives::{Epoch, MarketConfig, MarketId, Seq, WithdrawId};
 use scale_codec::{Decode, Error, Input};
 use std::collections::BTreeMap;
 
-/// Decodes the fields in the order `Encode` writes them and refuses a state no record could have
-/// left. The configuration is the default; set it before the next record.
+/// The fields that `Encode` writes for a [`Ledger`], in that order and not checked.
+#[derive(Decode)]
+pub(crate) struct Stored {
+	last_seq: Seq,
+	last_timestamp: Timestamp,
+	epoch: Epoch,
+	mode: EngineMode,
+	treasury: Option<AccountId>,
+	fee_account: Option<AccountId>,
+	markets: BTreeMap<MarketId, MarketConfig>,
+	available: StoredAvailable,
+	/// Each window as the nonces it lists.
+	nonces: BTreeMap<AccountId, Vec<u64>>,
+	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
+	open_legs: BTreeMap<(AccountId, MarketId), u32>,
+	applied: BTreeMap<GroupId, Seq>,
+	chain: Option<ChainCursor>,
+	payouts: BTreeMap<WithdrawId, Payout>,
+	waiting: BTreeMap<WithdrawId, Waiting>,
+}
+
+/// Decodes what `Encode` writes, with the checks of a snapshot but for its checksum and its hash.
 impl Decode for Ledger {
 	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
+		Ok(Ledger::from_stored(Stored::decode(input)?)?)
+	}
+}
+
+impl Ledger {
+	/// Refuses a state no record could have left. The configuration is the default; set it
+	/// before the next record.
+	pub(crate) fn from_stored(stored: Stored) -> Result<Ledger, &'static str> {
+		let mut nonces = BTreeMap::new();
+		for (account, used) in stored.nonces {
+			nonces.insert(account, NonceWindow::from_stored(used)?);
+		}
 		let ledger = Ledger {
-			last_seq: Decode::decode(input)?,
-			last_timestamp: Decode::decode(input)?,
-			epoch: Decode::decode(input)?,
-			mode: Decode::decode(input)?,
-			treasury: Decode::decode(input)?,
-			fee_account: Decode::decode(input)?,
-			markets: Decode::decode(input)?,
-			available: Decode::decode(input)?,
-			nonces: Decode::decode(input)?,
-			agents: Decode::decode(input)?,
-			open_legs: Decode::decode(input)?,
-			applied: Decode::decode(input)?,
-			chain: Decode::decode(input)?,
-			payouts: Decode::decode(input)?,
-			waiting: Decode::decode(input)?,
+			last_seq: stored.last_seq,
+			last_timestamp: stored.last_timestamp,
+			epoch: stored.epoch,
+			mode: stored.mode,
+			treasury: stored.treasury,
+			fee_account: stored.fee_account,
+			markets: stored.markets,
+			available: Available::from_stored(stored.available)?,
+			nonces,
+			agents: stored.agents,
+			open_legs: stored.open_legs,
+			applied: stored.applied,
+			chain: stored.chain,
+			payouts: stored.payouts,
+			waiting: stored.waiting,
 			config: LedgerConfig::default(),
 		};
 		ledger.check_state()?;
 		Ok(ledger)
 	}
-}
 
-impl Ledger {
 	/// What every record leaves true and later ones rely on.
 	pub(super) fn check_state(&self) -> Result<(), &'static str> {
 		if !self.markets.values().all(|config| config.is_valid()) {

@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
 	frame,
-	matcher::{decode_matcher_snapshot, encode_matcher_snapshot, MATCHER_SNAPSHOT_VERSION},
+	matcher::{
+		decode_matcher_snapshot, encode_matcher_snapshot, pool::StoredPool,
+		MATCHER_SNAPSHOT_VERSION,
+	},
 	FillCap, OrderId, StopKind, SNAPSHOT_MAGIC,
 };
 use scale_codec::{Decode, Encode, Output as Sink};
@@ -268,7 +271,7 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 		assert_eq!(broken.check_state(), Err(why), "{what}");
 		let bytes = encode_matcher_snapshot(&broken);
 		let refused = decode(&bytes, broken.last_seq);
-		assert_eq!(refused, Err("the state does not decode"), "{what}");
+		assert_eq!(refused, Err(why), "{what}");
 	}
 }
 
@@ -281,23 +284,43 @@ fn a_snapshot_of_an_impossible_pool_is_refused() {
 	};
 	let mut free = Pool::default();
 	free.attach(&acct(1), native(5)).unwrap();
-	assert!(Pool::decode(&mut &free.encode()[..]).is_err());
+	let stored = |pool: &Pool| StoredPool::decode(&mut &pool.encode()[..]).unwrap();
+	let read = |pool: &Pool| Pool::from_stored(stored(pool));
+	assert!(read(&free).is_err());
 
 	let mut full = Pool::default();
 	full.attach(&acct(1), native(u128::MAX)).unwrap();
 	full.lock(&acct(1), QUOTE, u128::MAX).unwrap();
-	assert_eq!(
-		Pool::decode(&mut &full.encode()[..]).unwrap().totals(),
-		full.totals()
-	);
+	assert_eq!(read(&full).unwrap().totals(), full.totals());
 	full.accrue(&FEES, BASE, 1).unwrap();
-	assert!(Pool::decode(&mut &full.encode()[..]).is_ok());
+	assert!(read(&full).is_ok());
 	full.accrue(&FEES, QUOTE, 1).unwrap();
-	assert!(Pool::decode(&mut &full.encode()[..]).is_err());
+	assert!(read(&full).is_err());
 
-	let none = BTreeMap::<(AccountId, AssetKind), Balance>::new();
-	let zero = (none, BTreeMap::from([((FEES, QUOTE), 0u128)]));
-	assert!(Pool::decode(&mut &zero.encode()[..]).is_err());
+	let zero = BTreeMap::from([((FEES, QUOTE), 0u128)]);
+	assert!(Pool::from_stored((Default::default(), zero)).is_err());
+}
+
+/// The parts that are checked before the whole state name their check too.
+#[test]
+fn a_snapshot_names_what_is_wrong_with_a_part() {
+	let (h, [.., queued]) = busy();
+	let seq = h.matcher.last_seq;
+	let mut broken = h.matcher.clone();
+	broken.pool.attach(&acct(1), quote(5)).unwrap();
+	assert_eq!(
+		decode(&encode_matcher_snapshot(&broken), seq),
+		Err("the pool holds funds that nothing locks")
+	);
+	// The queue comes last: one id behind its length.
+	let mut state = h.matcher.encode();
+	state.truncate(state.len() - vec![queued].encode().len());
+	state.extend(vec![queued, queued].encode());
+	let framed = frame::encode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, seq, &Raw(state));
+	assert_eq!(
+		decode(&framed, seq),
+		Err("a stop is in the triggered queue twice")
+	);
 }
 
 /// The seq in the header must be the one asked for and the state's own.

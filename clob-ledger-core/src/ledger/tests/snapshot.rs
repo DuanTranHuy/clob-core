@@ -86,14 +86,19 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 	let refused = |ledger: &Ledger, why| {
 		assert_eq!(ledger.check_state(), Err(why));
 		let bytes = encode_ledger_snapshot(ledger);
-		let decoded = decode(&bytes, ledger.last_seq);
-		assert_eq!(decoded, Err("the state does not decode"), "{why}");
+		assert_eq!(decode(&bytes, ledger.last_seq), Err(why));
 	};
 	for (why, fault) in faults {
 		let mut broken = h.ledger.clone();
 		fault(&mut broken);
 		refused(&broken, why);
 	}
+	let mut broken = h.ledger.clone();
+	broken.nonces.insert(acct(2), Default::default());
+	assert_eq!(
+		decode(&encode_ledger_snapshot(&broken), broken.last_seq),
+		Err("a nonce window is empty or too long")
+	);
 	for (id, amount, why) in [
 		(1, 0, "a payout of nothing is stored"),
 		(2, 5, "a withdraw request waits that is answered already"),

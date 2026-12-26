@@ -8,7 +8,7 @@
 //! wrote, and two queues are equal when they hold the same ids in the same order.
 
 use crate::OrderId;
-use scale_codec::{Compact, Decode, Encode, Error, Input, Output};
+use scale_codec::{Compact, Encode, Output};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
@@ -102,13 +102,13 @@ impl Encode for TriggeredQueue {
 	}
 }
 
-impl Decode for TriggeredQueue {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
-		let ids = Vec::<OrderId>::decode(input)?;
+impl TriggeredQueue {
+	/// The queue of these ids, front first. Refuses an id that comes twice.
+	pub(super) fn from_stored(ids: Vec<OrderId>) -> Result<TriggeredQueue, &'static str> {
 		let mut queue = TriggeredQueue::default();
 		for id in ids {
 			if queue.contains(id) {
-				return Err("a stop is in the triggered queue twice".into());
+				return Err("a stop is in the triggered queue twice");
 			}
 			queue.push_back(id);
 		}
@@ -120,6 +120,7 @@ impl Decode for TriggeredQueue {
 mod tests {
 	use super::*;
 	use proptest::prelude::*;
+	use scale_codec::Decode;
 	use std::collections::VecDeque;
 
 	#[derive(Clone, Debug)]
@@ -169,7 +170,8 @@ mod tests {
 				prop_assert_eq!(queue.is_empty(), model.is_empty());
 				let bytes = queue.encode();
 				prop_assert_eq!(&bytes, &model.encode());
-				let decoded = TriggeredQueue::decode(&mut bytes.as_slice()).unwrap();
+				let ids = Vec::decode(&mut bytes.as_slice()).unwrap();
+				let decoded = TriggeredQueue::from_stored(ids).unwrap();
 				prop_assert_eq!(&decoded, &queue);
 				prop_assert!(model.iter().all(|id| decoded.contains(*id)));
 			}
@@ -177,8 +179,7 @@ mod tests {
 	}
 
 	#[test]
-	fn decode_refuses_a_repeated_id() {
-		let bytes = vec![7u64, 8, 7].encode();
-		assert!(TriggeredQueue::decode(&mut bytes.as_slice()).is_err());
+	fn a_repeated_id_is_refused() {
+		assert!(TriggeredQueue::from_stored(vec![7, 8, 7]).is_err());
 	}
 }

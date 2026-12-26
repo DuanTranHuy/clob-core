@@ -1,12 +1,19 @@
 //! Snapshots of a [`Matcher`]: its whole state after some record, as bytes, and what must hold
 //! of a state that is read back. [`frame`] has the layout.
 
-use super::Matcher;
+use super::{
+	legs::LegTally,
+	open_counts::OpenCounts,
+	pool::{Pool, StoredPool},
+	queue::TriggeredQueue,
+	EngineMode, Market, Matcher, Order, Stop,
+};
 use crate::{
-	frame, lock::lock_of, AccountId, Book, FeeInterval, FillCap, OrderId, Side, StopKind,
-	TimeInForce,
+	frame, lock::lock_of, AccountId, Book, FeeInterval, FillCap, GroupId, OrderId, Side, StopKind,
+	TimeInForce, Timestamp,
 };
 use clob_primitives::{AssetKind, MarketConfig, MarketId, Seq};
+use scale_codec::{Decode, Error, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The first eight bytes of every encoded matcher snapshot.
@@ -36,13 +43,81 @@ pub fn decode_matcher_snapshot(
 	fill_cap: FillCap,
 	fee_interval: FeeInterval,
 ) -> Result<Matcher, &'static str> {
-	let matcher: Matcher = frame::decode(SNAPSHOT_MAGIC, MATCHER_SNAPSHOT_VERSION, bytes, seq)?;
+	let matcher = frame::decode(
+		SNAPSHOT_MAGIC,
+		MATCHER_SNAPSHOT_VERSION,
+		bytes,
+		seq,
+		Matcher::from_stored,
+	)?;
 	if matcher.last_seq != seq {
 		return Err("the state is at another seq");
 	}
 	Ok(matcher
 		.with_fill_cap(fill_cap)
 		.with_fee_interval(fee_interval))
+}
+
+/// The fields that `Encode` writes for a [`Matcher`], in that order and not checked.
+#[derive(Decode)]
+struct Stored {
+	last_seq: Seq,
+	last_timestamp: Timestamp,
+	mode: EngineMode,
+	fee_account: Option<AccountId>,
+	markets: BTreeMap<MarketId, Market>,
+	pool: StoredPool,
+	orders: BTreeMap<OrderId, Order>,
+	by_account: BTreeSet<(AccountId, OrderId)>,
+	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	applied: BTreeMap<GroupId, Seq>,
+	stops: BTreeMap<OrderId, Stop>,
+	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
+	triggered: Vec<OrderId>,
+}
+
+impl Matcher {
+	/// Builds the fields that the encoding leaves out and refuses a state no record could have
+	/// left. The fill cap and the fee interval are the defaults; set them before the next record.
+	fn from_stored(stored: Stored) -> Result<Matcher, &'static str> {
+		let mut matcher = Matcher {
+			last_seq: stored.last_seq,
+			last_timestamp: stored.last_timestamp,
+			mode: stored.mode,
+			fee_account: stored.fee_account,
+			markets: stored.markets,
+			pool: Pool::from_stored(stored.pool)?,
+			orders: stored.orders,
+			by_account: stored.by_account,
+			by_nonce: stored.by_nonce,
+			applied: stored.applied,
+			stops: stored.stops,
+			stops_by_trigger: stored.stops_by_trigger,
+			triggered: TriggeredQueue::from_stored(stored.triggered)?,
+			stops_by_market: BTreeSet::new(),
+			open_counts: OpenCounts::new(),
+			legs: LegTally::default(),
+			fill_cap: FillCap::default(),
+			fee_interval: FeeInterval::default(),
+		};
+		matcher.check_state()?;
+		let orders = matcher.orders.values().map(|o| (o.account, o.market));
+		let stops = matcher.stops.values().map(|s| (s.account, s.market));
+		for key in orders.chain(stops) {
+			let count = matcher.open_counts.entry(key).or_insert(0);
+			*count = count.checked_add(1).ok_or("the open orders overflow")?;
+		}
+		let stops = matcher.stops.values().map(|stop| (stop.market, stop.id));
+		matcher.stops_by_market = stops.collect();
+		Ok(matcher)
+	}
+}
+
+/// Decodes what `Encode` writes, with the checks of a snapshot but for its checksum and its hash.
+impl Decode for Matcher {
+	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
+		Ok(Matcher::from_stored(Stored::decode(input)?)?)
+	}
 }
 
 /// The indexes and the locks that the orders and the stops of a matcher imply.

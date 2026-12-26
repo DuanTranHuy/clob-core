@@ -34,16 +34,19 @@ pub fn encode<T: Encode>(magic: [u8; 8], version: u32, seq: Seq, state: &T) -> V
 	bytes
 }
 
-/// Reads a state framed with the same `magic` and `version` after record `seq`. The error names
-/// the first check that failed. Bytes that are not exactly what [`encode`] writes for the
-/// decoded state are refused, so trailing bytes and repeated or unsorted map keys are too.
+/// Reads a state framed with the same `magic` and `version` after record `seq`. `S` is what is
+/// stored, with no check of its own, and `build` checks it and makes the state of it. The error
+/// names the first check that failed, those of `build` included. Bytes that are not exactly what
+/// [`encode`] writes for the state are refused, so trailing bytes and repeated or unsorted map
+/// keys are too.
 ///
 /// The caller checks that the state itself is at `seq`.
-pub fn decode<T: Decode + Encode>(
+pub fn decode<S: Decode, T: Encode>(
 	magic: [u8; 8],
 	version: u32,
 	bytes: &[u8],
 	seq: Seq,
+	build: impl FnOnce(S) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
 	let (head, state) = bytes
 		.split_first_chunk::<STATE_AT>()
@@ -63,7 +66,8 @@ pub fn decode<T: Decode + Encode>(
 	if head[HASH_AT..] != keccak256(state) {
 		return Err("state hash mismatch");
 	}
-	let decoded = T::decode_all(&mut &state[..]).map_err(|_| "the state does not decode")?;
+	let stored = S::decode_all(&mut &state[..]).map_err(|_| "the state does not decode")?;
+	let decoded = build(stored)?;
 	if decoded.encode() != state {
 		return Err("the state is not in its canonical encoding");
 	}
@@ -78,7 +82,7 @@ mod tests {
 	const MAGIC: [u8; 8] = *b"TESTTEST";
 
 	fn read<T: Decode + Encode>(bytes: &[u8]) -> Result<T, &'static str> {
-		decode(MAGIC, 3, bytes, 9)
+		decode(MAGIC, 3, bytes, 9, Ok::<T, _>)
 	}
 
 	#[test]
@@ -99,13 +103,11 @@ mod tests {
 	#[test]
 	fn each_check_has_its_error() {
 		let good = encode(MAGIC, 3, 9, &7u64);
+		let at = |magic, version, seq| decode(magic, version, &good, seq, Ok::<u64, _>);
 		assert_eq!(read::<u64>(&good[..55]), Err("shorter than its header"));
-		assert_eq!(decode::<u64>(*b"TESTTESS", 3, &good, 9), Err("bad magic"));
-		assert_eq!(decode::<u64>(MAGIC, 4, &good, 9), Err("unknown version"));
-		assert_eq!(
-			decode::<u64>(MAGIC, 3, &good, 8),
-			Err("taken at another seq")
-		);
+		assert_eq!(at(*b"TESTTESS", 3, 9), Err("bad magic"));
+		assert_eq!(at(MAGIC, 4, 9), Err("unknown version"));
+		assert_eq!(at(MAGIC, 3, 8), Err("taken at another seq"));
 		let mut longer = good.clone();
 		longer.push(0);
 		assert_eq!(read::<u64>(&longer), Err("crc mismatch"));
@@ -116,6 +118,8 @@ mod tests {
 		assert_eq!(read::<u64>(&rehashed), Err("state hash mismatch"));
 		let trailing = encode(MAGIC, 3, 9, &(7u64, 0u8));
 		assert_eq!(read::<u64>(&trailing), Err("the state does not decode"));
+		let refuse = |_: u64| Err::<u64, _>("too small");
+		assert_eq!(decode(MAGIC, 3, &good, 9, refuse), Err("too small"));
 	}
 
 	#[test]

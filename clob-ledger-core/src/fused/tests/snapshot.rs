@@ -3,7 +3,7 @@
 //! back; `tests/format.rs` pins the bytes.
 
 use super::*;
-use crate::{decode_fused_snapshot, encode_fused_snapshot};
+use crate::{decode_fused_snapshot, encode_fused_snapshot, encode_ledger_snapshot};
 use clob_engine_core::{
 	encode_matcher_snapshot, frame, CancelOrder, CancelTarget, GroupId, Market, MatcherRecord,
 	OrderId, Source, Stop, MATCHER_SNAPSHOT_VERSION, SNAPSHOT_MAGIC,
@@ -157,8 +157,70 @@ fn halves_that_disagree_are_refused() {
 	behind.ledger.apply(&h.record(treasury())).expect("applies");
 	assert_eq!(
 		decode(&encode_fused_snapshot(&behind).expect("whole"), seq),
-		Err("taken at another seq")
+		Err("the matcher's snapshot was taken at another seq")
 	);
+}
+
+/// The checksum of a frame, bit by bit.
+fn crc32(bytes: &[u8]) -> u32 {
+	!bytes.iter().fold(u32::MAX, |crc, byte| {
+		(0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+			(crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+		})
+	})
+}
+
+/// Every error that either half can have says which one it was.
+#[test]
+fn an_error_of_either_half_names_the_half() {
+	let h = with_an_order();
+	let seq = h.fused.ledger().last_seq();
+	let join = |ledger: &[u8], matcher: &[u8]| {
+		let good = encode_fused_snapshot(&h.fused).expect("whole");
+		let length = (ledger.len() as u64).to_le_bytes();
+		[&good[..12], &length, ledger, matcher].concat()
+	};
+	let ledger = encode_ledger_snapshot(h.fused.ledger());
+	let matcher = encode_matcher_snapshot(h.fused.matcher());
+	assert_eq!(decode(&join(&ledger, &matcher), seq), Ok(h.fused.clone()));
+
+	/// What can be wrong with a frame, whatever is in it.
+	fn faults(good: &[u8], seq: Seq) -> Vec<(Vec<u8>, &'static str)> {
+		let magic = good[..8].try_into().expect("eight bytes");
+		let version = good[8].into();
+		let changed = |at: usize| {
+			let mut bytes = good.to_vec();
+			bytes[at] ^= 1;
+			bytes
+		};
+		// The checksum is that of the damaged body.
+		let mut rehashed = changed(24);
+		let crc = crc32(&rehashed[16..]).to_le_bytes();
+		rehashed[12..16].copy_from_slice(&crc);
+		vec![
+			(good[..55].to_vec(), "shorter"),
+			(changed(0), "magic"),
+			(changed(8), "version"),
+			(changed(12), "crc"),
+			(rehashed, "hash"),
+			(frame::encode(magic, version, seq + 1, &()), "another seq"),
+			(frame::encode(magic, version, seq, &()), "decode"),
+		]
+	}
+	for (bytes, what) in faults(&ledger, seq) {
+		let error = decode(&join(&bytes, &matcher), seq).expect_err(what);
+		assert!(
+			error.contains("the ledger's") && error.contains(what),
+			"{error}"
+		);
+	}
+	for (bytes, what) in faults(&matcher, seq) {
+		let error = decode(&join(&ledger, &bytes), seq).expect_err(what);
+		assert!(
+			error.contains("the matcher's") && error.contains(what),
+			"{error}"
+		);
+	}
 }
 
 type ByAsset<T> = BTreeMap<(AccountId, AssetKind), T>;
@@ -226,7 +288,7 @@ fn an_order_and_a_stop_of_two_accounts_with_one_id_are_refused() {
 		.insert((0, Side::Buy, 52, shared), ());
 	assert_eq!(
 		decode(&with(&fields), seq),
-		Err("the state does not decode")
+		Err("an order and a stop share an id")
 	);
 }
 

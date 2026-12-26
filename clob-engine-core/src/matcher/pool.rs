@@ -3,8 +3,11 @@
 use super::balances::Balances;
 use crate::{AccountId, BalanceError, Funds, Return};
 use clob_primitives::AssetKind;
-use scale_codec::{Decode, Encode, Error, Input};
+use scale_codec::Encode;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The fields of a [`Pool`] that are stored.
+pub(super) type StoredPool = (Balances, BTreeMap<(AccountId, AssetKind), u128>);
 
 /// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
 /// the two only moves it. Between records nothing is `available`: it is locked or accrued.
@@ -224,21 +227,19 @@ impl Pool {
 	}
 }
 
-/// Adds the totals up again. Refuses a pool that holds anything available, a zero, or more of an
-/// asset than fits `u128`: no record leaves one.
-impl Decode for Pool {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
-		let balances = Balances::decode(input)?;
-		let accrued = BTreeMap::<(AccountId, AssetKind), u128>::decode(input)?;
+impl Pool {
+	/// Adds the totals up again. Refuses a pool that holds anything available, a zero, or more of
+	/// an asset than fits `u128`: no record leaves one.
+	pub(super) fn from_stored((balances, accrued): StoredPool) -> Result<Pool, &'static str> {
 		if balances.iter().any(|(_, balance)| balance.available > 0) {
-			return Err("the pool holds funds that nothing locks".into());
+			return Err("the pool holds funds that nothing locks");
 		}
 		let locked = balances.iter().map(|((_, asset), b)| (*asset, b.locked));
 		let waiting = accrued.iter().map(|((_, asset), amount)| (*asset, *amount));
 		let mut totals = BTreeMap::new();
 		for (asset, amount) in locked.chain(waiting) {
 			if amount == 0 {
-				return Err("the pool stores a zero".into());
+				return Err("the pool stores a zero");
 			}
 			let total: &mut u128 = totals.entry(asset).or_insert(0);
 			*total = total

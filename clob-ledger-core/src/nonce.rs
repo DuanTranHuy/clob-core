@@ -1,6 +1,6 @@
 //! Replay protection for signed orders, in bounded memory.
 
-use scale_codec::{Decode, Encode, Error, Input};
+use scale_codec::Encode;
 
 /// How many recent nonces each account remembers.
 pub(crate) const NONCE_WINDOW: usize = 256;
@@ -49,16 +49,15 @@ impl NonceWindow {
 	}
 }
 
-/// Refuses what no ledger stores: nonces that are not strictly ascending, which the lookups above
-/// rely on, more than the window holds, or none at all.
-impl Decode for NonceWindow {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, Error> {
-		let used = Vec::<u64>::decode(input)?;
+impl NonceWindow {
+	/// Refuses what no ledger stores: nonces that are not strictly ascending, which the lookups
+	/// above rely on, more than the window holds, or none at all.
+	pub(crate) fn from_stored(used: Vec<u64>) -> Result<NonceWindow, &'static str> {
 		if !used.is_sorted_by(|a, b| a < b) {
-			return Err("a nonce window is not strictly ascending".into());
+			return Err("a nonce window is not strictly ascending");
 		}
 		if used.is_empty() || used.len() > NONCE_WINDOW {
-			return Err("a nonce window is empty or too long".into());
+			return Err("a nonce window is empty or too long");
 		}
 		Ok(NonceWindow { used })
 	}
@@ -132,6 +131,7 @@ mod tests {
 
 	#[test]
 	fn nonce_window_encodes_as_before() {
+		use scale_codec::Decode;
 		use std::collections::BTreeSet;
 		let nonces = [9u64, 2, 5, u64::MAX, 0];
 		let mut w = NonceWindow::default();
@@ -142,23 +142,23 @@ mod tests {
 		}
 		let bytes = w.encode();
 		assert_eq!(bytes, set.encode());
-		assert_eq!(NonceWindow::decode(&mut &bytes[..]).unwrap(), w);
+		let stored = Vec::decode(&mut &bytes[..]).unwrap();
+		assert_eq!(NonceWindow::from_stored(stored), Ok(w));
 	}
 
 	#[test]
-	fn decode_refuses_nonces_out_of_order_or_repeated() {
+	fn a_stored_window_refuses_nonces_out_of_order_or_repeated() {
 		for bad in [vec![2u64, 1], vec![1, 1]] {
-			let bytes = bad.encode();
-			assert!(NonceWindow::decode(&mut &bytes[..]).is_err());
+			assert!(NonceWindow::from_stored(bad).is_err());
 		}
 	}
 
 	#[test]
-	fn decode_refuses_a_window_that_is_empty_or_too_long() {
+	fn a_stored_window_is_neither_empty_nor_too_long() {
 		let full = NONCE_WINDOW as u64;
 		for (len, good) in [(0, false), (1, true), (full, true), (full + 1, false)] {
-			let bytes = (0..len).collect::<Vec<u64>>().encode();
-			assert_eq!(NonceWindow::decode(&mut &bytes[..]).is_ok(), good, "{len}");
+			let window = NonceWindow::from_stored((0..len).collect());
+			assert_eq!(window.is_ok(), good, "{len}");
 		}
 	}
 
