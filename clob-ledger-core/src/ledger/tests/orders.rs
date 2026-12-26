@@ -270,10 +270,15 @@ fn market_buy_attaches_the_whole_free_quote() {
 fn a_leg_count_that_overflows_is_fatal() {
 	let mut h = funded();
 	h.ledger.open_legs.insert((acct(1), 0), u32::MAX);
+	let before = h.ledger.clone();
 	let order = limit(acct(1), Side::Buy, 50, 1, 1);
 	assert_eq!(
 		h.try_apply(Input::PlaceOrder(order)),
 		Err(LedgerError::Overflow)
+	);
+	assert_eq!(
+		h.ledger, before,
+		"neither the nonce nor the funds are spent"
 	);
 }
 

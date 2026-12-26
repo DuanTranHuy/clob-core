@@ -127,6 +127,19 @@ impl Pool {
 			.unwrap_or(0)
 	}
 
+	/// Every non-zero locked balance, sorted by `(account, asset)`.
+	pub(super) fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
+		self.balances
+			.iter()
+			.filter(|(_, balance)| balance.locked > 0)
+			.map(|((account, asset), balance)| (*account, *asset, balance.locked))
+	}
+
+	/// Every fee that waits, by `(fee account, asset)`.
+	pub(super) fn accruals(&self) -> &BTreeMap<(AccountId, AssetKind), u128> {
+		&self.accrued
+	}
+
 	/// Sends away everything available, as one credit per `(account, asset)` in that order.
 	/// It takes exactly what is there, so an error shows a bug.
 	pub(super) fn sweep(&mut self) -> Result<Vec<Return>, BalanceError> {
@@ -186,12 +199,6 @@ impl Pool {
 	#[cfg(test)]
 	pub(super) fn totals(&self) -> &BTreeMap<AssetKind, u128> {
 		&self.totals
-	}
-
-	/// Every fee that waits, by `(fee account, asset)`.
-	#[cfg(test)]
-	pub(super) fn accruals(&self) -> &BTreeMap<(AccountId, AssetKind), u128> {
-		&self.accrued
 	}
 }
 

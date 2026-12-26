@@ -9,17 +9,21 @@
 //! in ordered maps and amounts are checked integers. Applying the same records to the same
 //! state gives the same [`Step`]s and the same [`Ledger::state_hash`], on any machine, as long
 //! as the [`LedgerConfig`] is the same too.
+//!
+//! [`Fused`] joins a ledger and a matcher in one process, on one journal.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod available;
+mod fused;
 mod input;
 mod ledger;
 mod nonce;
 mod routes;
 
 pub use available::Available;
+pub use fused::{Fused, FusedError, LEDGER_GROUP, MATCHER_GROUP};
 pub use input::{ApproveAgent, Input, Record, Returns, RevokeAgent};
 pub use ledger::{AgentGrant, ChainCursor, Ledger, LedgerConfig, LedgerError, Outbound, Step};
 pub use routes::Routes;

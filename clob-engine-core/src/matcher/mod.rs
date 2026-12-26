@@ -297,6 +297,21 @@ impl Matcher {
 		self.pool.accrued(fee_account, asset)
 	}
 
+	/// What open orders lock: every non-zero `(account, asset, amount)`, sorted by
+	/// `(account, asset)`.
+	pub fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
+		self.pool.locks()
+	}
+
+	/// The fees that wait: every non-zero `(fee account, asset, amount)`, sorted by
+	/// `(fee account, asset)`.
+	pub fn accruals(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
+		self.pool
+			.accruals()
+			.iter()
+			.map(|((account, asset), amount)| (*account, *asset, *amount))
+	}
+
 	/// Market `id`, if listed.
 	pub fn market(&self, id: MarketId) -> Option<&Market> {
 		self.markets.get(&id)

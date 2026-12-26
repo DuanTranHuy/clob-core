@@ -3,7 +3,7 @@
 
 mod agents;
 mod chain;
-mod nonces;
+pub(crate) mod nonces;
 mod orders;
 mod returns;
 #[cfg(test)]
@@ -329,6 +329,11 @@ impl Ledger {
 	/// The free balance of `account` in `asset`; zero if none.
 	pub fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.available.get(account, asset)
+	}
+
+	/// Every free balance.
+	pub fn balances(&self) -> &Available {
+		&self.available
 	}
 
 	/// The rules of market `id`, if listed.

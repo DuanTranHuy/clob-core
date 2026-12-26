@@ -8,6 +8,8 @@ events of the chain that holds the money. Matching is the job of
 without withdrawals, agent approvals and revocations, orders, cancels, and what a matcher returns;
 every other input is an error.
 
+`Ledger` alone matches nothing. `Fused` joins it with the matcher in one process, on one journal.
+
 ## Usage
 
 ```rust

@@ -1,12 +1,13 @@
-//! Property test: the engine's matcher against a naive reference model that scans a
-//! plain list for the best order on every step.
+//! Property test: the ledger and the matcher joined, against a naive reference model that scans
+//! a plain list for the best order on every step.
 
 mod common;
 
 use clob_engine_core::{
-	CancelOrder, CancelTarget, Input, OrderId, OrderKind, Output, PlaceOrder, Side, Signer,
-	TimeInForce, MAX_FILLS_PER_ORDER,
+	CancelOrder, CancelTarget, OrderId, OrderKind, Output, PlaceOrder, Side, Signer, TimeInForce,
+	MAX_FILLS_PER_ORDER,
 };
+use clob_ledger_core::Input;
 use common::{acct, assert_locks_match_orders, Driver, BASE, QUOTE};
 use proptest::prelude::*;
 
@@ -25,7 +26,7 @@ enum Op {
 	Cancel { pick: usize },
 }
 
-/// One op's outcome in a form both the engine and the model produce.
+/// One op's outcome in a form both the exchange and the model produce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
 	Accepted(OrderId),
@@ -237,7 +238,7 @@ fn op() -> impl Strategy<Value = Op> {
 
 proptest! {
 	#[test]
-	fn engine_matches_the_reference_model(ops in prop::collection::vec(op(), 1..200)) {
+	fn fused_matches_the_reference_model(ops in prop::collection::vec(op(), 1..200)) {
 		let mut driver = Driver::listed(0, 0);
 		for n in 0..4 {
 			driver.apply(Input::Deposited { who: acct(n), asset: BASE, amount: 1 << 100 });
@@ -246,7 +247,7 @@ proptest! {
 		let mut model = Model::default();
 		let mut placed: Vec<(OrderId, u8)> = Vec::new();
 		for (nonce, op) in (1u64..).zip(&ops) {
-			let id = driver.engine.last_seq() + 1;
+			let id = driver.next_seq();
 			let (outputs, expected) = match *op {
 				Op::Place { account, side, kind, tif, price, qty } => {
 					placed.push((id, account));
@@ -279,10 +280,11 @@ proptest! {
 				}
 			};
 			prop_assert_eq!(normalise(&outputs), expected, "op {:?}", op);
-			assert_locks_match_orders(&driver.engine);
+			assert_locks_match_orders(&driver.fused);
 		}
-		let engine_book: Vec<_> = driver
-			.engine
+		let book: Vec<_> = driver
+			.fused
+			.matcher()
 			.open_orders()
 			.map(|o| (o.id, o.side, o.price_ticks, o.remaining_lots))
 			.collect();
@@ -292,6 +294,6 @@ proptest! {
 			.map(|o| (o.id, o.side, o.price, o.remaining))
 			.collect();
 		model_book.sort_by_key(|o| o.0);
-		prop_assert_eq!(engine_book, model_book);
+		prop_assert_eq!(book, model_book);
 	}
 }

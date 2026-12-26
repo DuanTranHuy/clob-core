@@ -15,3 +15,8 @@ clob-engine-core = { workspace = true }
 clob-primitives = { workspace = true, features = ["std"] }
 scale-codec = { workspace = true, features = ["std"] }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The published engine, as the oracle of the differential test.
+clob-engine-core-v02 = { package = "clob-engine-core", version = "=0.2.1" }
+proptest = { workspace = true }

@@ -17,8 +17,7 @@ pub fn acct(n: u8) -> AccountId {
 /// 10 quote units per tick, 100 base units per lot, maker 10 bps, taker 20 bps.
 pub fn config() -> MarketConfig {
 	MarketConfig {
-		// Bands off: the reference model in matcher_model.rs does not model them (the unit
-		// tests in src/engine/tests/band.rs do).
+		// Bands off: the unit tests in src/matcher/tests/band.rs cover them.
 		band_up_bps: 0,
 		band_down_bps: 0,
 		max_open_orders: 200,

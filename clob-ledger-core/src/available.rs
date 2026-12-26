@@ -21,6 +21,13 @@ impl Available {
 			.unwrap_or_default()
 	}
 
+	/// Every free balance as `(account, asset, amount)`, sorted by `(account, asset)`.
+	pub fn iter(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
+		self.entries
+			.iter()
+			.map(|((account, asset), amount)| (*account, *asset, *amount))
+	}
+
 	/// Whether `account` has a free balance in any asset.
 	pub(crate) fn holds_any(&self, account: &AccountId) -> bool {
 		// `Native` sorts first, so an account's first entry is at or after it.

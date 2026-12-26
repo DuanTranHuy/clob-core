@@ -1,6 +1,5 @@
 mod agents;
 mod amend;
-mod cancel;
 mod cancel_all_timing;
 mod caps;
 mod cascade;
@@ -10,7 +9,6 @@ mod has_account;
 mod huge_tick;
 mod nonces;
 mod open_counts;
-mod place;
 mod stops;
 mod stops_cancel;
 mod stops_lifecycle;

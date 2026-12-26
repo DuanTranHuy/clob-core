@@ -424,6 +424,26 @@ mod tests {
 		}
 	}
 
+	/// The differential test hands records to the published engine this way.
+	#[test]
+	fn records_transcode_to_v02() {
+		for input in one_of_each() {
+			if matches!(input, Input::Returns(_)) {
+				continue;
+			}
+			let record = Record {
+				seq: 8,
+				timestamp: 9,
+				input,
+			};
+			let bytes = record.encode();
+			let unread = &mut &bytes[..];
+			let theirs = clob_engine_core_v02::Record::decode(unread).unwrap();
+			assert!(unread.is_empty());
+			assert_eq!(format!("{theirs:?}"), format!("{record:?}"));
+		}
+	}
+
 	#[test]
 	fn records_roundtrip_scale() {
 		for input in one_of_each() {

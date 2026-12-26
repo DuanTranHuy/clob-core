@@ -1,12 +1,6 @@
-use super::*;
-use crate::{input::EngineMode, OrderKind, RejectReason, TimeInForce};
+//! Orders: the order of the checks, the nonce, the expiry, and the mode.
 
-fn reason(outputs: &[Output]) -> RejectReason {
-	match outputs {
-		[Output::OrderRejected { reason, .. }] => *reason,
-		other => panic!("expected one rejection, got {other:?}"),
-	}
-}
+use super::*;
 
 /// Listed market; account 1 holds 1_000 quote and 1_000 base, account 2 the same.
 fn funded() -> Harness {
@@ -18,10 +12,14 @@ fn funded() -> Harness {
 	h
 }
 
+fn buy(nonce: u64) -> PlaceOrder {
+	limit(acct(1), Side::Buy, 50, 1, nonce)
+}
+
 #[test]
 fn rejects_bad_orders_in_check_order() {
 	let mut h = funded();
-	let ok = limit(acct(1), Side::Buy, 50, 1, 1);
+	let ok = buy(1);
 	let cases = [
 		// The record's timestamp is `h.now`, which is not before the expiry.
 		(
@@ -74,12 +72,13 @@ fn rejects_bad_orders_in_check_order() {
 			RejectReason::InsufficientBalance,
 		),
 	];
+	let before: Vec<_> = h.fused.balances().collect();
 	for (nonce, (order, expected)) in (10u64..).zip(cases) {
 		let order = PlaceOrder { nonce, ..order };
-		assert_eq!(reason(&h.place(order)), expected, "{order:?}");
+		assert_eq!(reject_reason(&h.place(order)), Some(expected), "{order:?}");
 	}
-	assert_eq!(h.engine.open_orders().count(), 0);
-	assert_eq!(h.engine.balance(&acct(1), QUOTE).locked, 0);
+	assert!(h.open_ids().is_empty());
+	assert_eq!(h.fused.balances().collect::<Vec<_>>(), before);
 }
 
 #[test]
@@ -87,11 +86,16 @@ fn rejects_reused_nonces_even_after_a_rejection() {
 	let mut h = funded();
 	let expired = PlaceOrder {
 		expiry: 0,
-		..limit(acct(1), Side::Buy, 50, 1, 5)
+		..buy(5)
 	};
-	assert_eq!(reason(&h.place(expired)), RejectReason::Expired);
-	let retry = limit(acct(1), Side::Buy, 50, 1, 5);
-	assert_eq!(reason(&h.place(retry)), RejectReason::NonceReused);
+	assert_eq!(
+		reject_reason(&h.place(expired)),
+		Some(RejectReason::Expired)
+	);
+	assert_eq!(
+		reject_reason(&h.place(buy(5))),
+		Some(RejectReason::NonceReused)
+	);
 	// Another account's nonce space is separate.
 	assert!(matches!(
 		h.place(limit(acct(2), Side::Buy, 50, 1, 5))[0],
@@ -105,40 +109,75 @@ fn expiry_is_in_milliseconds_and_exclusive() {
 	h.now = 5_999;
 	let order = |nonce| PlaceOrder {
 		expiry: 6_000,
-		..limit(acct(1), Side::Buy, 50, 1, nonce)
+		..buy(nonce)
 	};
 	assert!(matches!(h.place(order(1))[0], Output::OrderAccepted { .. }));
 	// The next record is at 6_000 ms, the order's expiry: too late.
-	assert_eq!(reason(&h.place(order(2))), RejectReason::Expired);
+	assert_eq!(
+		reject_reason(&h.place(order(2))),
+		Some(RejectReason::Expired)
+	);
 }
 
 #[test]
 fn rejects_when_draining_disabled_or_without_fee_account() {
 	let mut h = funded();
-	let mut disabled = config();
-	disabled.enabled = false;
 	h.apply(Input::MarketUpdated {
 		id: 0,
-		config: disabled,
+		config: MarketConfig {
+			enabled: false,
+			..config()
+		},
 	});
 	assert_eq!(
-		reason(&h.place(limit(acct(1), Side::Buy, 50, 1, 1))),
-		RejectReason::MarketDisabled
+		reject_reason(&h.place(buy(1))),
+		Some(RejectReason::MarketDisabled)
 	);
 	h.apply(Input::ModeChanged {
 		mode: EngineMode::Draining,
 	});
 	assert_eq!(
-		reason(&h.place(limit(acct(1), Side::Buy, 50, 1, 2))),
-		RejectReason::NotActive
+		reject_reason(&h.place(buy(2))),
+		Some(RejectReason::NotActive)
 	);
 
 	let mut bare = Harness::new();
 	bare.apply(Input::TreasurySet { account: TREASURY });
-	bare.apply(market_created(0, 0));
+	bare.apply(market_created(0, config()));
 	bare.deposit(acct(1), QUOTE, 1_000);
 	assert_eq!(
-		reason(&bare.place(limit(acct(1), Side::Buy, 50, 1, 1))),
-		RejectReason::FeeAccountUnset
+		reject_reason(&bare.place(buy(1))),
+		Some(RejectReason::FeeAccountUnset)
 	);
+}
+
+#[test]
+fn an_unknown_account_cannot_place_an_order() {
+	let mut h = Harness::listed();
+	assert!(!h.fused.ledger().has_account(&acct(1)));
+	for (nonce, order) in (0u64..).zip([
+		limit(acct(1), Side::Buy, 50, 1, 0),
+		limit(acct(1), Side::Sell, 50, 1, 0),
+		market(acct(1), Side::Buy, 1, 0),
+		market(acct(1), Side::Sell, 1, 0),
+	]) {
+		assert_eq!(
+			h.place(PlaceOrder { nonce, ..order }),
+			[Output::OrderRejected {
+				account: acct(1),
+				nonce,
+				reason: RejectReason::InsufficientBalance,
+			}]
+		);
+	}
+	// Which is what a caller avoids by asking first: the nonces are now kept.
+	assert!(h.fused.ledger().has_account(&acct(1)));
+}
+
+#[test]
+fn a_refused_nonce_does_not_make_an_account_known() {
+	let mut h = Harness::listed();
+	let outputs = h.place(limit(acct(9), Side::Buy, 50, 1, u64::MAX));
+	assert_eq!(reject_reason(&outputs), Some(RejectReason::NonceTooFar));
+	assert!(!h.fused.ledger().has_account(&acct(9)));
 }
