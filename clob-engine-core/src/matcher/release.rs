@@ -17,7 +17,7 @@ impl Matcher {
 		let mut outputs = Vec::new();
 		for id in self.orders_locking(account, asset)? {
 			// The last sweep left nothing available, so this is what the cancels freed.
-			if self.pool.available(account, asset) >= need {
+			if self.pool.available(account, asset)? >= need {
 				break;
 			}
 			outputs.push(self.cancel_open(id, CancelReason::Withdraw)?);

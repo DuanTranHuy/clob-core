@@ -6,7 +6,9 @@ use super::{
 	place::{crosses_book, within_band, Accepted, Funding, Taker},
 	Matcher, MatcherError,
 };
-use crate::{lock::lock_of, Amend, Funds, Order, OrderKind, Output, RejectReason, TimeInForce};
+use crate::{
+	lock::lock_of, Amend, Funds, Order, OrderKind, Output, RejectReason, Side, TimeInForce,
+};
 use clob_primitives::{AssetKind, Seq};
 
 /// What an amend that passed every check does.
@@ -24,6 +26,12 @@ enum Plan {
 		old_lock: u128,
 		accepted: Accepted,
 	},
+}
+
+/// What the account of an amend has available in each asset of the market.
+struct Available {
+	base: u128,
+	quote: u128,
 }
 
 impl Matcher {
@@ -52,7 +60,11 @@ impl Matcher {
 			funds(config.base, base),
 			funds(config.quote, quote),
 		)?;
-		let plan = match self.check_amend(amend) {
+		let available = Available {
+			base: self.pool.available(&amend.account, config.base)?,
+			quote: self.pool.available(&amend.account, config.quote)?,
+		};
+		let plan = match self.check_amend(amend, available) {
 			Ok(plan) => plan,
 			Err(reason) => {
 				return Ok(vec![Output::AmendRejected {
@@ -120,7 +132,7 @@ impl Matcher {
 	}
 
 	/// The checks, in the order the spec lists them. The first failure is the reason.
-	fn check_amend(&self, amend: &Amend) -> Result<Plan, RejectReason> {
+	fn check_amend(&self, amend: &Amend, available: Available) -> Result<Plan, RejectReason> {
 		let (market, fee_account) = self.trading(amend.market)?;
 		// The nonce index holds each order and stop under its own account, so another account's
 		// order, a filled one, and a stop are all unknown here: a stop is not in `orders`.
@@ -161,9 +173,11 @@ impl Matcher {
 		let (_, new_lock) = lock_of(&config, order.side, amend.price_ticks, amend.qty_lots)
 			.ok_or(RejectReason::Overflow)?;
 		// The order's own lock pays first; only the rest must have come with the amend.
-		let spendable = self
-			.pool
-			.available(&order.account, asset)
+		let available = match order.side {
+			Side::Buy => available.quote,
+			Side::Sell => available.base,
+		};
+		let spendable = available
 			.checked_add(old_lock)
 			.ok_or(RejectReason::Overflow)?;
 		if new_lock > spendable {

@@ -47,7 +47,13 @@ impl Matcher {
 		id: OrderId,
 		stop: &PlaceStop,
 	) -> Result<Vec<Output>, MatcherError> {
-		let (asset, locked) = match self.check_stop(stop) {
+		let lock = match self.check_stop(stop) {
+			Ok((asset, locked)) if self.pool.available(&stop.account, asset)? < locked => {
+				Err(RejectReason::InsufficientBalance)
+			}
+			checked => checked,
+		};
+		let (asset, locked) = match lock {
 			Ok(lock) => lock,
 			Err(reason) => {
 				return Ok(vec![Output::OrderRejected {
@@ -79,8 +85,9 @@ impl Matcher {
 		Ok(vec![Output::StopPlaced { stop: placed }])
 	}
 
-	/// The checks, in the order the spec lists them: the shared ones, the shape, the trigger,
-	/// the cap, and the lock. Returns what the stop locks.
+	/// Every check but the last, whether the funds cover the lock, in the order the spec lists
+	/// them: the shared ones, the shape, the trigger, the cap, and the lock. Returns what the
+	/// stop locks.
 	fn check_stop(&self, stop: &PlaceStop) -> Result<(AssetKind, u128), RejectReason> {
 		let (market, _) = self.trading(stop.market)?;
 		let config = market.config;
@@ -98,11 +105,7 @@ impl Matcher {
 		if self.open_order_count(&stop.account, stop.market) >= config.max_open_orders {
 			return Err(RejectReason::TooManyOpenOrders);
 		}
-		let (asset, locked) = stop_lock(&config, stop).ok_or(RejectReason::Overflow)?;
-		if self.pool.available(&stop.account, asset) < locked {
-			return Err(RejectReason::InsufficientBalance);
-		}
-		Ok((asset, locked))
+		stop_lock(&config, stop).ok_or(RejectReason::Overflow)
 	}
 
 	/// Takes a pending or queued stop out of every index and the triggered queue. Unlocks

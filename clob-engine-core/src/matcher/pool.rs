@@ -29,6 +29,10 @@ pub(super) struct Pool {
 	free: Vec<((AccountId, AssetKind), u128)>,
 }
 
+/// Up to this many parts, the sweep makes room for one credit each. Counting the keys would cost
+/// every record more than the few slots it saves.
+const FEW_PARTS: usize = 8;
+
 impl Pool {
 	/// Takes in the funds of a message as `available`. On an error nothing changes.
 	pub(super) fn attach(&mut self, account: &AccountId, funds: Funds) -> Result<(), BalanceError> {
@@ -97,7 +101,7 @@ impl Pool {
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), BalanceError> {
-		if self.available(account, asset) < amount {
+		if self.available(account, asset)? < amount {
 			return Err(BalanceError::InsufficientAvailable);
 		}
 		self.balances.lock(account, asset, amount)?;
@@ -157,13 +161,18 @@ impl Pool {
 	}
 
 	/// What `account` has available in `asset`: funds of the current record. It looks at every
-	/// part, so do not call it once per fill.
-	pub(super) fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
-		// Never saturates: all of it is within the total of the asset.
+	/// part, so do not call it once per fill. Fails if the parts do not fit `u128` together,
+	/// which only a bug can cause, since they are within the total of the asset.
+	pub(super) fn available(
+		&self,
+		account: &AccountId,
+		asset: AssetKind,
+	) -> Result<u128, BalanceError> {
 		self.free
 			.iter()
 			.filter(|(place, _)| *place == (*account, asset))
-			.fold(0, |sum, (_, part)| sum.saturating_add(*part))
+			.try_fold(0u128, |sum, (_, part)| sum.checked_add(*part))
+			.ok_or(BalanceError::Overflow)
 	}
 
 	/// What `account` has locked in `asset`.
@@ -202,15 +211,20 @@ impl Pool {
 	) -> Result<(), BalanceError> {
 		let mut free = std::mem::take(&mut self.free);
 		free.sort_unstable_by_key(|(place, _)| *place);
-		let room = free.len().saturating_add(later);
+		let by_key = || free.chunk_by(|(a, _), (b, _)| a == b);
+		// A long match leaves many parts of few keys.
+		let credits = if free.len() > FEW_PARTS {
+			by_key().count()
+		} else {
+			free.len()
+		};
+		let room = credits.saturating_add(later);
 		let mut sent = 0;
-		let swept = free
-			.chunk_by(|(a, _), (b, _)| a == b)
-			.try_for_each(|parts| {
-				self.send(parts, room, returns)?;
-				sent += parts.len();
-				Ok(())
-			});
+		let swept = by_key().try_for_each(|parts| {
+			self.send(parts, room, returns)?;
+			sent += parts.len();
+			Ok(())
+		});
 		free.drain(..sent);
 		self.free = free;
 		swept
@@ -344,6 +358,40 @@ mod tests {
 		assert_eq!(swept, Err(BalanceError::InsufficientAvailable));
 	}
 
+	/// Parts that cannot be one amount are an error, never a smaller amount.
+	#[test]
+	fn available_does_not_hide_an_overflow() {
+		let (account, asset) = (AccountId([1; 20]), AssetKind::Native);
+		let mut pool = Pool {
+			free: vec![((account, asset), u128::MAX), ((account, asset), 1)],
+			..Pool::default()
+		};
+		let overflow = BalanceError::Overflow;
+		assert_eq!(pool.available(&account, asset), Err(overflow));
+		assert_eq!(pool.lock(&account, asset, 5), Err(overflow));
+		assert_eq!(pool.locked(&account, asset), 0);
+		assert_eq!(pool.sweep(&mut Vec::new(), 0), Err(overflow));
+		assert_eq!(pool.free.len(), 2, "both parts are still there");
+	}
+
+	/// The parts of a long match are many, the credits few.
+	#[test]
+	fn the_sweep_makes_room_per_key() {
+		let mut pool = Pool::default();
+		for n in 0..200 {
+			let funds = Funds {
+				asset: AssetKind::Native,
+				amount: 1,
+			};
+			pool.attach(&AccountId([n % 2; 20]), funds).unwrap();
+		}
+		assert_eq!(pool.free.len(), 200);
+		let mut returns = Vec::new();
+		pool.sweep(&mut returns, 3).unwrap();
+		assert_eq!(returns.len(), 2);
+		assert!(returns.capacity() < 10, "{}", returns.capacity());
+	}
+
 	/// What the sweep could not send is still in the state, and what it sent is not.
 	#[test]
 	fn a_failed_sweep_loses_nothing() {
@@ -381,7 +429,7 @@ mod tests {
 		] {
 			pool.attach(&account, Funds { asset, amount }).unwrap();
 		}
-		assert_eq!(pool.available(&b, native), 7);
+		assert_eq!(pool.available(&b, native), Ok(7));
 		let before = pool.clone();
 		assert_eq!(
 			pool.lock(&b, native, 8),
@@ -392,7 +440,7 @@ mod tests {
 		pool.lock(&a, native, 1).unwrap();
 		assert_eq!(
 			(pool.available(&b, native), pool.locked(&b, native)),
-			(2, 5)
+			(Ok(2), 5)
 		);
 		pool.unlock(&b, native, 1).unwrap();
 		let mut returns = Vec::new();
