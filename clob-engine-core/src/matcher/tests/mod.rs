@@ -12,6 +12,7 @@ mod fok;
 mod frozen;
 mod held;
 mod huge_tick;
+mod long_index;
 mod markets;
 mod messages;
 mod open_counts;
@@ -248,8 +249,9 @@ impl Harness {
 		self.matcher.assert_open_counts();
 		self.matcher.assert_stop_indexes();
 		assert_eq!(self.matcher.legs, Default::default());
-		// Each check walks the whole state, so a few tests with hundreds of orders go without.
-		if self.matcher.rows.ids().count() <= 32 {
+		// The check walks the whole state several times. In the few tests that rest hundreds of
+		// orders one by one, it runs only now and then.
+		if self.matcher.rows.ids().count() <= 32 || record.seq.is_multiple_of(50) {
 			assert_eq!(snapshot::restored(&self.matcher), self.matcher);
 		}
 		if let MatcherInput::Unfrozen { .. } = record.input {
