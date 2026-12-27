@@ -1,13 +1,13 @@
 //! The money of the matcher: what open orders lock, and the fees that wait to be paid.
 
-use super::balances::Balances;
+use super::balances::{Balances, StoredBalances};
 use crate::{AccountId, BalanceError, Funds, Return};
 use clob_primitives::AssetKind;
 use scale_codec::Encode;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-/// The fields of a [`Pool`] that are stored.
-pub(super) type StoredPool = (Balances, BTreeMap<(AccountId, AssetKind), u128>);
+/// The fields of a [`Pool`] that are stored, as they are encoded and not checked.
+pub(super) type StoredPool = (StoredBalances, BTreeMap<(AccountId, AssetKind), u128>);
 
 /// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
 /// the two only moves it. Between records nothing is `available`: it is locked or accrued. Only a
@@ -193,7 +193,7 @@ impl Pool {
 		self.balances
 			.iter()
 			.filter(|(_, balance)| balance.locked > 0)
-			.map(|((account, asset), balance)| (*account, *asset, balance.locked))
+			.map(|((account, asset), balance)| (account, asset, balance.locked))
 	}
 
 	/// Every fee that waits, by `(fee account, asset)`.
@@ -295,12 +295,14 @@ impl Pool {
 		self.assert_counted();
 	}
 
-	/// Panics unless the totals are what a recount of the stored parts gives.
+	/// Panics unless the totals are what a recount of the stored parts gives and nothing stored is
+	/// empty.
 	#[cfg(test)]
 	pub(super) fn assert_counted(&self) {
+		self.balances.assert_tidy();
 		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
 		for ((_, asset), balance) in self.balances.iter() {
-			*counted.entry(*asset).or_insert(0) += balance.available + balance.locked;
+			*counted.entry(asset).or_insert(0) += balance.available + balance.locked;
 		}
 		for ((_, asset), amount) in &self.accrued {
 			*counted.entry(*asset).or_insert(0) += amount;
@@ -319,7 +321,7 @@ impl Pool {
 	/// Adds the totals up again. Refuses a pool that holds anything available, a zero, or more of
 	/// an asset than fits `u128`: no record leaves one.
 	pub(super) fn from_stored((balances, accrued): StoredPool) -> Result<Pool, &'static str> {
-		if balances.iter().any(|(_, balance)| balance.available > 0) {
+		if balances.values().any(|balance| balance.available > 0) {
 			return Err("the pool holds funds that nothing locks");
 		}
 		let locked = balances.iter().map(|((_, asset), b)| (*asset, b.locked));
@@ -335,7 +337,7 @@ impl Pool {
 				.ok_or("the pool holds more than u128 of an asset")?;
 		}
 		Ok(Pool {
-			balances,
+			balances: Balances::from_stored(balances),
 			accrued,
 			totals,
 			free: Vec::new(),
@@ -412,7 +414,7 @@ mod tests {
 			available: 5,
 			locked: 0,
 		};
-		assert_eq!(left, [(&(account, stuck), &balance)]);
+		assert_eq!(left, [((account, stuck), balance)]);
 	}
 
 	/// The parts of one key add up, for a lock and for the sweep, whatever lies between them.

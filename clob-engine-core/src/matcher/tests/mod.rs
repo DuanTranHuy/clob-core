@@ -16,6 +16,7 @@ mod messages;
 mod open_counts;
 mod place;
 mod release;
+mod rows;
 mod snapshot;
 mod stops;
 mod stops_cancel;

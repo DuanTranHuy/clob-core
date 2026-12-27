@@ -7,6 +7,7 @@ mod amend;
 mod balances;
 mod cancel;
 mod fees;
+mod few;
 mod fill_cap;
 mod frozen;
 mod legs;
@@ -17,6 +18,7 @@ mod place;
 mod pool;
 mod queue;
 mod release;
+mod rows;
 mod snapshot;
 mod stops;
 #[cfg(test)]
