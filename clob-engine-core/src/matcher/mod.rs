@@ -293,7 +293,7 @@ impl Matcher {
 			});
 		}
 		self.run(record).inspect_err(|_| {
-			self.pool.clear_touched();
+			self.pool.clear_free();
 			self.legs.clear();
 		})
 	}

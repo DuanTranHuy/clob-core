@@ -1,5 +1,4 @@
-//! Per-account, per-asset balances inside the matcher. `locked` backs open orders and stops;
-//! `available` is what the current record may still spend or send back.
+//! Per-account, per-asset balances inside the matcher: what backs open orders and stops.
 
 use crate::AccountId;
 use clob_primitives::AssetKind;
@@ -9,15 +8,19 @@ use std::collections::{btree_map::Entry, BTreeMap};
 /// One account's balance of one asset, in the asset's smallest units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub(super) struct Balance {
-	/// Not locked.
+	/// Not locked. Always 0, since what is not locked never outlives a record and waits in the
+	/// [`Pool`](super::pool::Pool) until then. It is part of the encoding.
 	pub(super) available: u128,
 	/// Held by open orders and stops.
 	pub(super) locked: u128,
 }
 
 impl Balance {
-	fn is_zero(&self) -> bool {
-		self.available == 0 && self.locked == 0
+	fn of(locked: u128) -> Balance {
+		Balance {
+			available: 0,
+			locked,
+		}
 	}
 }
 
@@ -43,12 +46,11 @@ pub(super) struct Balances {
 }
 
 impl Balances {
-	/// The balance of `account` in `asset`; zero if none is stored.
-	pub(super) fn get(&self, account: &AccountId, asset: AssetKind) -> Balance {
+	/// What `account` has locked in `asset`.
+	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
 		self.entries
 			.get(&(*account, asset))
-			.copied()
-			.unwrap_or_default()
+			.map_or(0, |balance| balance.locked)
 	}
 
 	/// Every non-zero balance, sorted by `(account, asset)`.
@@ -56,49 +58,7 @@ impl Balances {
 		self.entries.iter()
 	}
 
-	/// Adds `amount` to `available`.
-	pub(super) fn credit(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
-		if amount == 0 {
-			return Ok(());
-		}
-		self.update(account, asset, |b| {
-			Ok(Balance {
-				available: b
-					.available
-					.checked_add(amount)
-					.ok_or(BalanceError::Overflow)?,
-				..b
-			})
-		})
-	}
-
-	/// Removes `amount` from `available`.
-	pub(super) fn debit(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
-		if amount == 0 {
-			return Ok(());
-		}
-		self.update(account, asset, |b| {
-			Ok(Balance {
-				available: b
-					.available
-					.checked_sub(amount)
-					.ok_or(BalanceError::InsufficientAvailable)?,
-				..b
-			})
-		})
-	}
-
-	/// Moves `amount` from `available` to `locked`.
+	/// Adds `amount` to `locked`. On an error nothing changes.
 	pub(super) fn lock(
 		&mut self,
 		account: &AccountId,
@@ -108,19 +68,17 @@ impl Balances {
 		if amount == 0 {
 			return Ok(());
 		}
-		self.update(account, asset, |b| {
-			Ok(Balance {
-				available: b
-					.available
-					.checked_sub(amount)
-					.ok_or(BalanceError::InsufficientAvailable)?,
-				locked: b.locked.checked_add(amount).ok_or(BalanceError::Overflow)?,
-			})
-		})
+		let balance = self.entries.entry((*account, asset)).or_default();
+		// Never leaves a new zero behind: only a balance that is stored can overflow.
+		balance.locked = balance
+			.locked
+			.checked_add(amount)
+			.ok_or(BalanceError::Overflow)?;
+		Ok(())
 	}
 
-	/// Moves `amount` from `locked` back to `available`.
-	pub(super) fn unlock(
+	/// Removes `amount` from `locked`. On an error nothing changes.
+	pub(super) fn release(
 		&mut self,
 		account: &AccountId,
 		asset: AssetKind,
@@ -129,66 +87,27 @@ impl Balances {
 		if amount == 0 {
 			return Ok(());
 		}
-		self.update(account, asset, |b| {
-			Ok(Balance {
-				available: b
-					.available
-					.checked_add(amount)
-					.ok_or(BalanceError::Overflow)?,
-				locked: b
-					.locked
-					.checked_sub(amount)
-					.ok_or(BalanceError::InsufficientLocked)?,
-			})
-		})
-	}
-
-	/// Removes `amount` from `locked` (a resting order paid it out in a fill).
-	pub(super) fn spend_locked(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
-		if amount == 0 {
-			return Ok(());
-		}
-		self.update(account, asset, |b| {
-			Ok(Balance {
-				locked: b
-					.locked
-					.checked_sub(amount)
-					.ok_or(BalanceError::InsufficientLocked)?,
-				..b
-			})
-		})
-	}
-
-	/// Applies `f` to one balance with a single walk of the map. A zero `amount` changes
-	/// nothing and can fail nothing, so the callers return before they get here.
-	fn update(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		f: impl FnOnce(Balance) -> Result<Balance, BalanceError>,
-	) -> Result<(), BalanceError> {
-		match self.entries.entry((*account, asset)) {
-			Entry::Occupied(mut slot) => {
-				let next = f(*slot.get())?;
-				if next.is_zero() {
-					slot.remove();
-				} else {
-					*slot.get_mut() = next;
-				}
-			}
-			Entry::Vacant(slot) => {
-				let next = f(Balance::default())?;
-				if !next.is_zero() {
-					slot.insert(next);
-				}
-			}
+		let Entry::Occupied(mut slot) = self.entries.entry((*account, asset)) else {
+			return Err(BalanceError::InsufficientLocked);
+		};
+		let left = slot
+			.get()
+			.locked
+			.checked_sub(amount)
+			.ok_or(BalanceError::InsufficientLocked)?;
+		if left == 0 {
+			slot.remove();
+		} else {
+			slot.insert(Balance::of(left));
 		}
 		Ok(())
+	}
+
+	/// Stores something available, which no record does.
+	#[cfg(test)]
+	pub(super) fn store_available(&mut self, account: &AccountId, asset: AssetKind, amount: u128) {
+		let balance = self.entries.entry((*account, asset)).or_default();
+		balance.available = amount;
 	}
 }
 
@@ -202,46 +121,30 @@ mod tests {
 	}
 
 	#[test]
-	fn credit_lock_unlock_spend_debit() {
+	fn locks_add_up_per_account_and_asset() {
 		let mut b = Balances::default();
-		b.credit(&acct(1), Native, 100).unwrap();
 		b.lock(&acct(1), Native, 60).unwrap();
-		assert_eq!(
-			b.get(&acct(1), Native),
-			Balance {
-				available: 40,
-				locked: 60
-			}
-		);
-		b.unlock(&acct(1), Native, 10).unwrap();
-		b.spend_locked(&acct(1), Native, 50).unwrap();
-		b.debit(&acct(1), Native, 50).unwrap();
-		assert_eq!(b.get(&acct(1), Native), Balance::default());
+		b.lock(&acct(1), Native, 40).unwrap();
+		b.lock(&acct(1), Asset(7), 5).unwrap();
+		b.release(&acct(1), Native, 30).unwrap();
+		assert_eq!(b.locked(&acct(1), Native), 70);
+		assert_eq!(b.locked(&acct(1), Asset(7)), 5);
+		assert_eq!(b.locked(&acct(2), Native), 0);
 	}
 
 	#[test]
-	fn rejects_overdrafts_without_changing_state() {
+	fn an_error_changes_nothing() {
 		let mut b = Balances::default();
-		b.credit(&acct(1), Native, 10).unwrap();
+		b.lock(&acct(1), Native, 10).unwrap();
 		let before = b.clone();
+		for (account, amount) in [(1, 11), (2, 1)] {
+			assert_eq!(
+				b.release(&acct(account), Native, amount),
+				Err(BalanceError::InsufficientLocked)
+			);
+		}
 		assert_eq!(
-			b.debit(&acct(1), Native, 11),
-			Err(BalanceError::InsufficientAvailable)
-		);
-		assert_eq!(
-			b.lock(&acct(1), Native, 11),
-			Err(BalanceError::InsufficientAvailable)
-		);
-		assert_eq!(
-			b.unlock(&acct(1), Native, 1),
-			Err(BalanceError::InsufficientLocked)
-		);
-		assert_eq!(
-			b.spend_locked(&acct(1), Native, 1),
-			Err(BalanceError::InsufficientLocked)
-		);
-		assert_eq!(
-			b.credit(&acct(1), Native, u128::MAX),
+			b.lock(&acct(1), Native, u128::MAX),
 			Err(BalanceError::Overflow)
 		);
 		assert_eq!(b, before);
@@ -250,9 +153,10 @@ mod tests {
 	#[test]
 	fn zero_balances_are_not_stored() {
 		let mut b = Balances::default();
-		b.credit(&acct(1), Asset(7), 5).unwrap();
-		b.debit(&acct(1), Asset(7), 5).unwrap();
-		b.credit(&acct(2), Native, 0).unwrap();
+		b.lock(&acct(1), Asset(7), 5).unwrap();
+		b.release(&acct(1), Asset(7), 5).unwrap();
+		b.lock(&acct(2), Native, 0).unwrap();
+		b.release(&acct(2), Native, 0).unwrap();
 		assert_eq!(b, Balances::default());
 		assert_eq!(b.iter().count(), 0);
 	}

@@ -136,7 +136,7 @@ fn a_broken_index_is_fatal() {
 		let answer = broken.apply(&record);
 		assert_eq!(answer, Err(MatcherError::BookCorrupt(id)), "{what}");
 		assert_eq!(broken.legs, LegTally::default(), "{what}");
-		broken.pool.assert_nothing_touched();
+		broken.pool.assert_nothing_free();
 	}
 	// An id that is open already cannot come in again.
 	let twice = h.matcher.index_open(acct(1), 0, order);

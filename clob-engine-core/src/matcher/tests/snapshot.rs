@@ -283,7 +283,7 @@ fn a_snapshot_of_an_impossible_pool_is_refused() {
 		amount,
 	};
 	let mut free = Pool::default();
-	free.attach(&acct(1), native(5)).unwrap();
+	free.store_available(&acct(1), QUOTE, 5);
 	let stored = |pool: &Pool| StoredPool::decode(&mut &pool.encode()[..]).unwrap();
 	let read = |pool: &Pool| Pool::from_stored(stored(pool));
 	assert!(read(&free).is_err());
@@ -307,7 +307,7 @@ fn a_snapshot_names_what_is_wrong_with_a_part() {
 	let (h, [.., queued]) = busy();
 	let seq = h.matcher.last_seq;
 	let mut broken = h.matcher.clone();
-	broken.pool.attach(&acct(1), quote(5)).unwrap();
+	broken.pool.store_available(&acct(1), QUOTE, 5);
 	assert_eq!(
 		decode(&encode_matcher_snapshot(&broken), seq),
 		Err("the pool holds funds that nothing locks")
