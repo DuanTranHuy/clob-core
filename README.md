@@ -14,7 +14,7 @@ process, or build your own accounts around the matcher.
 | Crate | What it is |
 | --- | --- |
 | [`clob-engine-core`](clob-engine-core) | The matcher. **Start here** for features and usage. |
-| [`clob-ledger-core`](clob-ledger-core) | The ledger, and both halves joined. Not released yet. |
+| [`andvari`](andvari) | The ledger, and both halves joined. Not released yet. |
 | [`clob-primitives`](clob-primitives) | Shared market, asset, and settlement batch types. |
 
 ## Try it
@@ -22,7 +22,7 @@ process, or build your own accounts around the matcher.
 ```sh
 git clone https://github.com/DuanTranHuy/clob-core
 cd clob-core
-cargo run -p clob-ledger-core --example first_trade
+cargo run -p andvari --example first_trade
 ```
 
 ## Develop

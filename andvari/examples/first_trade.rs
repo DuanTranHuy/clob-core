@@ -1,11 +1,11 @@
 //! Opens a market and makes one trade, printing the balances after each step. Run:
-//! `cargo run -p clob-ledger-core --example first_trade`.
+//! `cargo run -p andvari --example first_trade`.
 
+use andvari::{Fused, Input, Record};
 use clob_engine_core::{
 	AccountId, CancelOrder, CancelTarget, FeeInterval, FillCap, OrderKind, Output, PlaceOrder,
 	Side, Signer, TimeInForce,
 };
-use clob_ledger_core::{Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 
 const COIN: AssetKind = AssetKind::Asset(1);

@@ -1,12 +1,12 @@
 //! Scale probe: throughput, allocations, and memory of a fused exchange on books of several sizes.
 //! Not a benchmark claim; a quick way to see where the time and the bytes go. Run:
-//! `cargo run --release -p clob-ledger-core --example scale_probe`.
+//! `cargo run --release -p andvari --example scale_probe`.
 
+use andvari::{encode_fused_snapshot, Fused, Input, Record};
 use clob_engine_core::{
 	AccountId, CancelOrder, CancelTarget, FeeInterval, FillCap, OrderKind, Output, PlaceOrder,
 	Side, Signer, TimeInForce,
 };
-use clob_ledger_core::{encode_fused_snapshot, Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use std::{
 	alloc::{GlobalAlloc, Layout, System},

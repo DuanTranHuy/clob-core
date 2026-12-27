@@ -3,11 +3,11 @@
 
 mod common;
 
+use andvari::Input;
 use clob_engine_core::{
 	CancelOrder, CancelTarget, FillCap, OrderId, OrderKind, Output, PlaceOrder, Side, Signer,
 	TimeInForce,
 };
-use clob_ledger_core::Input;
 use common::{acct, assert_locks_match_orders, Driver, BASE, QUOTE};
 use proptest::prelude::*;
 

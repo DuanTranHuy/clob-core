@@ -1,4 +1,4 @@
-# clob-ledger-core
+# andvari
 
 The account ledger of a spot exchange. It keeps each account's free balances and follows the
 events of the chain that holds the money. Matching is the job of
@@ -30,14 +30,14 @@ To settle on the chain, give every applied record and its outputs to `observe`, 
 `examples/first_trade.rs` opens a market and makes a trade with both halves:
 
 ```sh
-cargo run -p clob-ledger-core --example first_trade
+cargo run -p andvari --example first_trade
 ```
 
 The ledger alone:
 
 ```rust
 use clob_engine_core::AccountId;
-use clob_ledger_core::{Input, Ledger, LedgerError, Record};
+use andvari::{Input, Ledger, LedgerError, Record};
 use clob_primitives::AssetKind;
 
 fn main() -> Result<(), LedgerError> {

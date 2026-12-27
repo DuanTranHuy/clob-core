@@ -5,12 +5,12 @@
 
 mod common;
 
+use andvari::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input};
 use clob_engine_core::{
 	AccountId, Amend, CancelAll, CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap,
 	Matcher, OrderId, OrderKind, Output, PlaceOrder, PlaceStop, RejectReason, Side, Signer,
 	StopKind, TimeInForce,
 };
-use clob_ledger_core::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input};
 use clob_primitives::{AssetKind, MarketConfig, MarketId};
 use common::{acct, config, Driver, BASE, FEES, QUOTE, TREASURY};
 use proptest::prelude::*;

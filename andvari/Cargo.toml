@@ -1,5 +1,5 @@
 [package]
-name = "clob-ledger-core"
+name = "andvari"
 version = "0.1.0"
 description = "The account ledger of a spot exchange: free balances, nonces, agent grants, and chain inputs."
 license = "Apache-2.0"

@@ -20,7 +20,7 @@ git_tag_name = "v{{ version }}"
 # Not released yet: the name and the API may still change. It needs the engine, so release that
 # first.
 [[package]]
-name = "clob-ledger-core"
+name = "andvari"
 release = false
 
 [changelog]

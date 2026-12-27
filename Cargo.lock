@@ -21,6 +21,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "andvari"
+version = "0.1.0"
+dependencies = [
+ "clob-engine-core 0.2.1",
+ "clob-engine-core 0.3.0",
+ "clob-primitives 0.1.4",
+ "parity-scale-codec",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "anes"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -189,18 +201,6 @@ dependencies = [
  "parity-scale-codec",
  "proptest",
  "sha3",
- "thiserror",
-]
-
-[[package]]
-name = "clob-ledger-core"
-version = "0.1.0"
-dependencies = [
- "clob-engine-core 0.2.1",
- "clob-engine-core 0.3.0",
- "clob-primitives 0.1.4",
- "parity-scale-codec",
- "proptest",
  "thiserror",
 ]
 

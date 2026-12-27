@@ -13,11 +13,11 @@
 
 mod common;
 
+use andvari::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input, Record};
 use clob_engine_core::{
 	AccountId, CancelAll, CancelOrder, CancelTarget, EngineMode, FeeInterval, FillCap, OrderId,
 	OrderKind, Output, PlaceOrder, PlaceStop, Side, Signer, StopKind, TimeInForce,
 };
-use clob_ledger_core::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input, Record};
 use clob_primitives::{AssetKind, MarketConfig};
 use common::{
 	acct, assert_locks_match_orders, config, market_created, Driver, BASE, FEES, QUOTE, TREASURY,

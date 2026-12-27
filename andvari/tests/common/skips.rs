@@ -1,7 +1,7 @@
 //! What an emergency withdrawal lets differ from 0.2.1.
 
+use andvari::{Input, Record};
 use clob_engine_core::AccountId;
-use clob_ledger_core::{Input, Record};
 use clob_primitives::WithdrawId;
 use std::collections::BTreeSet;
 

@@ -2,7 +2,7 @@
 members = [
 	"clob-primitives",
 	"clob-engine-core",
-	"clob-ledger-core",
+	"andvari",
 ]
 resolver = "2"
 

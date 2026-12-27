@@ -1,7 +1,7 @@
 //! Stop orders: placement checks, what they lock, and the cap. Cancelling is in
 //! `stops_cancel`, a disabled market in `stops_lifecycle`, and running a stop in `triggers`
 //! and `cascade`. What the ledger checks is in
-//! `clob-ledger-core/src/fused/tests/stops.rs`.
+//! `andvari/src/fused/tests/stops.rs`.
 
 use super::{triggers::queue, *};
 use crate::{base_units, quote_units, EngineMode, OrderId, RejectReason, Stop, StopKind};
