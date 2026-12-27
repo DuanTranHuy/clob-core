@@ -49,6 +49,12 @@ impl Row {
 		if !self.lists(market, id, nonce) {
 			return Err(MatcherError::BookCorrupt(id));
 		}
+		self.unlist(market, id, nonce);
+		Ok(())
+	}
+
+	/// Takes out what [`Row::lists`] has found.
+	fn unlist(&mut self, market: MarketId, id: OrderId, nonce: u64) {
 		self.ids.remove(id);
 		self.nonces.remove(nonce);
 		match self.slots.get_mut(market) {
@@ -57,10 +63,9 @@ impl Row {
 				self.slots.remove(market);
 			}
 		}
-		Ok(())
 	}
 
-	/// Whether [`Row::close`] would find all that it takes out.
+	/// Whether the account has the resting order or stop `id` in both indexes and a slot for it.
 	fn lists(&self, market: MarketId, id: OrderId, nonce: u64) -> bool {
 		self.ids.get(id).is_some()
 			&& self.nonces.get(nonce) == Some(id)
@@ -83,7 +88,7 @@ impl Row {
 		}
 		self.release(asset, amount)?;
 		if last {
-			self.close(order.market, order.id, order.nonce)?;
+			self.unlist(order.market, order.id, order.nonce);
 		}
 		Ok(())
 	}
