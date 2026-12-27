@@ -10,7 +10,8 @@ use std::collections::{btree_map::Entry, BTreeMap};
 pub(super) type StoredPool = (Balances, BTreeMap<(AccountId, AssetKind), u128>);
 
 /// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
-/// the two only moves it. Between records nothing is `available`: it is locked or accrued.
+/// the two only moves it. Between records nothing is `available`: it is locked or accrued. Only a
+/// record that failed halfway leaves some, see [`Pool::keep_free`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
 pub(super) struct Pool {
 	balances: Balances,
@@ -78,9 +79,15 @@ impl Pool {
 		Ok(())
 	}
 
-	/// Forgets what a record that failed had left available.
-	pub(super) fn clear_free(&mut self) {
-		self.free.clear();
+	/// Moves what a record that failed had left available into the balances, so that no money is
+	/// missing from the state and a snapshot of it is refused. It fails only if one key has more
+	/// than fits `u128`, which only a bug can cause.
+	#[cold]
+	pub(super) fn keep_free(&mut self) -> Result<(), BalanceError> {
+		for ((account, asset), amount) in std::mem::take(&mut self.free) {
+			self.balances.keep_available(&account, asset, amount)?;
+		}
+		Ok(())
 	}
 
 	/// Moves `amount` from `available` to `locked`. On an error nothing changes.
@@ -176,6 +183,7 @@ impl Pool {
 	pub(super) fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
 		self.balances
 			.iter()
+			.filter(|(_, balance)| balance.locked > 0)
 			.map(|((account, asset), balance)| (*account, *asset, balance.locked))
 	}
 
@@ -186,7 +194,7 @@ impl Pool {
 
 	/// Sends away everything available, as one credit per `(account, asset)` in that order, at
 	/// the end of `returns`. The first one makes room for all of them and `later` more. An error
-	/// shows a bug.
+	/// shows a bug, and leaves available what was not sent.
 	pub(super) fn sweep(
 		&mut self,
 		returns: &mut Vec<Return>,
@@ -195,29 +203,45 @@ impl Pool {
 		let mut free = std::mem::take(&mut self.free);
 		free.sort_unstable_by_key(|(place, _)| *place);
 		let room = free.len().saturating_add(later);
-		for parts in free.chunk_by(|(a, _), (b, _)| a == b) {
-			let [((account, asset), _), ..] = *parts else {
-				continue;
-			};
-			let amount = parts
-				.iter()
-				.try_fold(0u128, |sum, (_, part)| sum.checked_add(*part))
-				.ok_or(BalanceError::Overflow)?;
-			if amount == 0 {
-				continue;
-			}
-			self.lower_total(asset, amount)?;
-			if returns.is_empty() {
-				returns.reserve(room);
-			}
-			returns.push(Return::Credit {
-				account,
-				asset,
-				amount,
+		let mut sent = 0;
+		let swept = free
+			.chunk_by(|(a, _), (b, _)| a == b)
+			.try_for_each(|parts| {
+				self.send(parts, room, returns)?;
+				sent += parts.len();
+				Ok(())
 			});
-		}
-		free.clear();
+		free.drain(..sent);
 		self.free = free;
+		swept
+	}
+
+	/// Sends the `parts` of one key as one credit.
+	fn send(
+		&mut self,
+		parts: &[((AccountId, AssetKind), u128)],
+		room: usize,
+		returns: &mut Vec<Return>,
+	) -> Result<(), BalanceError> {
+		let [((account, asset), _), ..] = *parts else {
+			return Ok(());
+		};
+		let amount = parts
+			.iter()
+			.try_fold(0u128, |sum, (_, part)| sum.checked_add(*part))
+			.ok_or(BalanceError::Overflow)?;
+		if amount == 0 {
+			return Ok(());
+		}
+		self.lower_total(asset, amount)?;
+		if returns.is_empty() {
+			returns.reserve(room);
+		}
+		returns.push(Return::Credit {
+			account,
+			asset,
+			amount,
+		});
 		Ok(())
 	}
 
@@ -250,22 +274,24 @@ impl Pool {
 	#[cfg(test)]
 	pub(super) fn assert_swept(&self) {
 		self.assert_nothing_free();
-		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
 		for ((account, asset), balance) in self.balances.iter() {
 			assert_eq!(balance.available, 0, "{account:?} has free {asset:?}");
-			*counted.entry(*asset).or_insert(0) += balance.locked;
+		}
+		assert!(self.accrued.values().all(|amount| *amount > 0));
+		self.assert_counted();
+	}
+
+	/// Panics unless the totals are what a recount of the stored parts gives.
+	#[cfg(test)]
+	pub(super) fn assert_counted(&self) {
+		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
+		for ((_, asset), balance) in self.balances.iter() {
+			*counted.entry(*asset).or_insert(0) += balance.available + balance.locked;
 		}
 		for ((_, asset), amount) in &self.accrued {
-			assert!(*amount > 0, "a zero accrual is stored");
 			*counted.entry(*asset).or_insert(0) += amount;
 		}
 		assert_eq!(self.totals, counted);
-	}
-
-	/// Stores something available, which no record does.
-	#[cfg(test)]
-	pub(super) fn store_available(&mut self, account: &AccountId, asset: AssetKind, amount: u128) {
-		self.balances.store_available(account, asset, amount);
 	}
 
 	/// Everything held of each asset, locked and accrued.
@@ -305,7 +331,7 @@ impl Pool {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use super::{super::balances::Balance, *};
 
 	/// Only a bug can bring a total below its parts. The sweep must say so, not hide it.
 	#[test]
@@ -316,6 +342,29 @@ mod tests {
 		pool.totals.insert(asset, 4);
 		let swept = pool.sweep(&mut Vec::new(), 0);
 		assert_eq!(swept, Err(BalanceError::InsufficientAvailable));
+	}
+
+	/// What the sweep could not send is still in the state, and what it sent is not.
+	#[test]
+	fn a_failed_sweep_loses_nothing() {
+		let (sent, stuck) = (AssetKind::Native, AssetKind::Asset(1));
+		let account = AccountId([1; 20]);
+		let mut pool = Pool::default();
+		for (asset, amount) in [(stuck, 5), (sent, 3)] {
+			pool.attach(&account, Funds { asset, amount }).unwrap();
+		}
+		pool.totals.insert(stuck, 4);
+		let mut returns = Vec::new();
+		assert!(pool.sweep(&mut returns, 0).is_err());
+		assert_eq!(returns.len(), 1);
+		pool.keep_free().unwrap();
+		pool.assert_nothing_free();
+		let left: Vec<_> = pool.balances.iter().collect();
+		let balance = Balance {
+			available: 5,
+			locked: 0,
+		};
+		assert_eq!(left, [(&(account, stuck), &balance)]);
 	}
 
 	/// The parts of one key add up, for a lock and for the sweep, whatever lies between them.

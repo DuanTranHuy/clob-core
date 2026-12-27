@@ -8,19 +8,16 @@ use std::collections::{btree_map::Entry, BTreeMap};
 /// One account's balance of one asset, in the asset's smallest units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub(super) struct Balance {
-	/// Not locked. Always 0, since what is not locked never outlives a record and waits in the
-	/// [`Pool`](super::pool::Pool) until then. It is part of the encoding.
+	/// Not locked. 0 unless a record failed halfway: until the sweep, what is not locked waits
+	/// in the [`Pool`](super::pool::Pool).
 	pub(super) available: u128,
 	/// Held by open orders and stops.
 	pub(super) locked: u128,
 }
 
 impl Balance {
-	fn of(locked: u128) -> Balance {
-		Balance {
-			available: 0,
-			locked,
-		}
+	fn is_zero(&self) -> bool {
+		self.available == 0 && self.locked == 0
 	}
 }
 
@@ -90,24 +87,33 @@ impl Balances {
 		let Entry::Occupied(mut slot) = self.entries.entry((*account, asset)) else {
 			return Err(BalanceError::InsufficientLocked);
 		};
-		let left = slot
-			.get()
+		let balance = slot.get_mut();
+		balance.locked = balance
 			.locked
 			.checked_sub(amount)
 			.ok_or(BalanceError::InsufficientLocked)?;
-		if left == 0 {
+		if balance.is_zero() {
 			slot.remove();
-		} else {
-			slot.insert(Balance::of(left));
 		}
 		Ok(())
 	}
 
-	/// Stores something available, which no record does.
-	#[cfg(test)]
-	pub(super) fn store_available(&mut self, account: &AccountId, asset: AssetKind, amount: u128) {
+	/// Adds `amount` to `available`. On an error nothing changes.
+	pub(super) fn keep_available(
+		&mut self,
+		account: &AccountId,
+		asset: AssetKind,
+		amount: u128,
+	) -> Result<(), BalanceError> {
+		if amount == 0 {
+			return Ok(());
+		}
 		let balance = self.entries.entry((*account, asset)).or_default();
-		balance.available = amount;
+		balance.available = balance
+			.available
+			.checked_add(amount)
+			.ok_or(BalanceError::Overflow)?;
+		Ok(())
 	}
 }
 

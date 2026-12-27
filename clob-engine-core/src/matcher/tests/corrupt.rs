@@ -6,7 +6,10 @@ use super::{
 	triggers::queue,
 	*,
 };
-use crate::{matcher::legs::LegTally, EngineMode, OrderId, StopKind};
+use crate::{
+	matcher::{decode_matcher_snapshot, encode_matcher_snapshot, legs::LegTally},
+	EngineMode, FillCap, OrderId, StopKind,
+};
 
 fn order_with(nonce: u64) -> Message {
 	Message::Place {
@@ -137,8 +140,51 @@ fn a_broken_index_is_fatal() {
 		assert_eq!(answer, Err(MatcherError::BookCorrupt(id)), "{what}");
 		assert_eq!(broken.legs, LegTally::default(), "{what}");
 		broken.pool.assert_nothing_free();
+		broken.pool.assert_counted();
 	}
 	// An id that is open already cannot come in again.
 	let twice = h.matcher.index_open(acct(1), 0, order);
 	assert_eq!(twice, Err(MatcherError::BookCorrupt(order)));
+}
+
+/// An error in the middle of a record leaves the money it was moving where a snapshot shows it.
+#[test]
+fn a_snapshot_after_a_fatal_error_is_refused() {
+	let mut h = funded();
+	h.place(limit(acct(1), Side::Sell, 52, 1, 1));
+	let maker = h.seq;
+	let buy = |tif| Message::Place {
+		order: PlaceOrder {
+			tif,
+			..limit(acct(2), Side::Buy, 52, 1, 1)
+		},
+		funds: quote(520),
+	};
+	let by_nonce: Fault = |m, _, _| assert!(m.by_nonce.remove(&(acct(1), 1)).is_some());
+	let order: Fault = |m, id, _| assert!(m.orders.remove(&id).is_some());
+	// The first fails after the fill moved the money, the second before anything is locked.
+	for (what, fault, tif) in [
+		("after a fill", by_nonce, TimeInForce::Gtc),
+		("before the lock", order, TimeInForce::Fok),
+	] {
+		let mut broken = h.matcher.clone();
+		fault(&mut broken, maker, 0);
+		let last_seq = broken.last_seq;
+		let answer = broken.apply(&MatcherRecord {
+			seq: h.seq + 1,
+			timestamp: h.now,
+			input: message(h.seq + 1, buy(tif)),
+		});
+		assert_eq!(answer, Err(MatcherError::BookCorrupt(maker)), "{what}");
+		let totals = [(QUOTE, 520), (BASE, 100)].into();
+		assert_eq!(*broken.pool.totals(), totals, "{what}");
+		broken.pool.assert_counted();
+		let (cap, interval) = (FillCap::default(), FeeInterval::default());
+		let bytes = encode_matcher_snapshot(&broken);
+		assert_eq!(
+			decode_matcher_snapshot(&bytes, last_seq, cap, interval),
+			Err("the pool holds funds that nothing locks"),
+			"{what}"
+		);
+	}
 }

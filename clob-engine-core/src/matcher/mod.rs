@@ -292,9 +292,10 @@ impl Matcher {
 				got: record.timestamp,
 			});
 		}
-		self.run(record).inspect_err(|_| {
-			self.pool.clear_free();
+		self.run(record).or_else(|error| {
 			self.legs.clear();
+			self.pool.keep_free()?;
+			Err(error)
 		})
 	}
 
