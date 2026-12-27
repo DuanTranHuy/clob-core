@@ -22,7 +22,7 @@ use clob_engine_core::{
 	Message, Output, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
-use scale_codec::{Encode, Output as Sink};
+use scale_codec::{Encode, EncodeLike, Output as Sink};
 use std::collections::BTreeMap;
 
 /// How a ledger is set up. It is configuration of the journal, not state: it changes results,
@@ -287,6 +287,8 @@ impl Encode for Ledger {
 		(applied, chain, payouts, waiting).encode_to(dest);
 	}
 }
+
+impl EncodeLike for Ledger {}
 
 impl Ledger {
 	/// The same state with another configuration. Set it before the first record: a ledger

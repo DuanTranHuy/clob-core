@@ -6,7 +6,7 @@ use crate::{
 	BalanceError, Order,
 };
 use proptest::prelude::*;
-use scale_codec::{Decode, Encode};
+use scale_codec::{Decode, Encode, EncodeLike};
 
 type Model = BTreeMap<(AccountId, AssetKind), Balance>;
 
@@ -45,6 +45,14 @@ fn assert_encodes_as(rows: &Rows, model: &Model) {
 	let stored = Model::decode(&mut &bytes[..]).unwrap();
 	let read = Rows::from_stored(stored, StoredIds::new(), StoredNonces::new());
 	assert_eq!(read, *rows);
+}
+
+/// So that a reference to one encodes where the codec wants the value.
+#[test]
+fn a_matcher_stands_for_its_own_encoding() {
+	fn encodes_like<T: EncodeLike<Matcher>>() {}
+	encodes_like::<Matcher>();
+	encodes_like::<&Matcher>();
 }
 
 #[test]

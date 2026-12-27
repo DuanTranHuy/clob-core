@@ -292,6 +292,12 @@ impl Pool {
 	pub(super) fn totals(&self) -> &BTreeMap<AssetKind, u128> {
 		&self.totals
 	}
+
+	/// The totals, to break them.
+	#[cfg(test)]
+	pub(super) fn totals_mut(&mut self) -> &mut BTreeMap<AssetKind, u128> {
+		&mut self.totals
+	}
 }
 
 impl Pool {

@@ -48,7 +48,7 @@ use legs::LegTally;
 use pool::Pool;
 use queue::TriggeredQueue;
 use rows::Rows;
-use scale_codec::{Decode, Encode};
+use scale_codec::{Decode, Encode, EncodeLike};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One record of a matcher's journal.
@@ -308,6 +308,8 @@ impl Encode for Matcher {
 		(applied, stops, stops_by_trigger, triggered).encode_to(dest);
 	}
 }
+
+impl EncodeLike for Matcher {}
 
 impl Matcher {
 	/// The same state with another fill cap. Set it before the first record: a matcher that

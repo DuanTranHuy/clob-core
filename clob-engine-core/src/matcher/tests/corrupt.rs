@@ -259,6 +259,17 @@ fn faults(m: &Matcher) -> Vec<(String, Matcher)> {
 			assert!(m.stops_by_trigger.remove(&key).is_some() || m.triggered.remove(stop.id));
 		});
 	}
+	for (asset, total) in m.pool.totals() {
+		for wrong in [0, 1, total - 1, u128::MAX] {
+			add(format!("total of {asset:?}: {wrong}"), &|m| {
+				let totals = m.pool.totals_mut();
+				totals.remove(asset);
+				if wrong > 0 {
+					totals.insert(*asset, wrong);
+				}
+			});
+		}
+	}
 	add("no such stop".into(), &|m| {
 		assert!(m.stops_by_market.insert((0, 1)));
 	});
@@ -364,6 +375,7 @@ fn inputs(m: &Matcher, seq: Seq) -> Vec<MatcherInput> {
 		}
 	}
 	let mut inputs: Vec<_> = sent.into_iter().map(|sent| message(seq, sent)).collect();
+	inputs.push(MatcherInput::Advance);
 	inputs.push(MatcherInput::RunTriggeredStop);
 	inputs.push(MatcherInput::MarketUpdated {
 		id: 0,
@@ -380,6 +392,9 @@ fn inputs(m: &Matcher, seq: Seq) -> Vec<MatcherInput> {
 #[test]
 fn a_failed_record_changes_nothing_or_is_never_read_back() {
 	let mut h = funded();
+	// Fees of both assets wait to be paid out.
+	h.place(limit(acct(1), Side::Sell, 50, 5, 5));
+	h.place(limit(acct(2), Side::Buy, 50, 5, 5));
 	h.place(limit(acct(1), Side::Sell, 52, 2, 1));
 	h.place(limit(acct(1), Side::Buy, 47, 2, 2));
 	h.place(limit(acct(2), Side::Sell, 53, 2, 1));
@@ -395,18 +410,20 @@ fn a_failed_record_changes_nothing_or_is_never_read_back() {
 	queue(&mut h, second);
 	queue(&mut h, third);
 	let seq = h.seq + 1;
-	let (mut untouched, mut refused, mut read_back) = (0, 0, vec![]);
-	// With the highest fee the side that rests gets nothing.
-	for maker_fee_bps in [10, 10_000] {
+	let (mut untouched, mut refused, mut unmarked, mut read_back) = (0, 0, 0, vec![]);
+	// With the highest fee the side that rests gets nothing. The later time is in the next fee
+	// interval, so that a record pays the fees out as well.
+	for (maker_fee_bps, later) in [(10, 0), (10, 1_000), (10_000, 0), (10_000, 1_000)] {
 		let mut whole = h.matcher.clone();
 		whole.markets.get_mut(&0).unwrap().config.maker_fee_bps = maker_fee_bps;
+		assert_eq!(whole.accruals().count(), 2);
 		for (what, before) in faults(&whole) {
 			for input in inputs(&whole, seq) {
 				let mut after = before.clone();
-				let what = format!("{what}, {input:?}");
+				let what = format!("{what}, {input:?}, {later} ms later");
 				let record = MatcherRecord {
 					seq,
-					timestamp: h.now,
+					timestamp: h.now + later,
 					input,
 				};
 				let Err(error) = after.apply(&record) else {
@@ -415,7 +432,7 @@ fn a_failed_record_changes_nothing_or_is_never_read_back() {
 				after.rows.assert_tidy();
 				after.pool.assert_nothing_free();
 				assert_eq!(after.legs, LegTally::default(), "{what}");
-				if !what.starts_with("lock") {
+				if !what.starts_with("lock") && !what.starts_with("total") {
 					after.pool.assert_counted(&after.rows);
 				}
 				if after == before {
@@ -426,6 +443,8 @@ fn a_failed_record_changes_nothing_or_is_never_read_back() {
 				let mut bare = after.clone();
 				bare.rows.change(&acct(0), |row| row.ids.remove(seq));
 				assert!(bare != before, "{what}");
+				// Such a record only passed money on, fees that are due among it, and failed at that.
+				unmarked += usize::from(bare == after);
 				refused += 1;
 				let bytes = encode_matcher_snapshot(&after);
 				let (cap, interval) = (FillCap::default(), FeeInterval::default());
@@ -437,5 +456,6 @@ fn a_failed_record_changes_nothing_or_is_never_read_back() {
 		}
 	}
 	assert!(read_back.is_empty(), "{read_back:#?}");
-	assert!(untouched > 0 && refused > 0, "{untouched}, {refused}");
+	let counts = [untouched, refused, unmarked];
+	assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
 }

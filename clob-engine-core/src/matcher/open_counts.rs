@@ -1,9 +1,10 @@
 //! What each account has open: its resting orders and stops by id and by nonce, and how many slots
 //! of each market's open-order cap they hold.
 //!
-//! The counts are derived: they are the ids grouped by market. [`Row::open`] and [`Row::close`]
-//! are the only two places where a record changes any of the three, and they change all of them. The
-//! counts are not part of the SCALE encoding, so reading a matcher from a snapshot counts again.
+//! The counts are derived: they are the ids grouped by market. A record changes all three together:
+//! [`Row::open`] adds an order or a stop, and [`Row::close`] and [`Row::pay_fill`] take one out.
+//! Only [`Matcher::spoil`] breaks that, on purpose, after a record that failed halfway. The counts
+//! are not part of the SCALE encoding, so reading a matcher from a snapshot counts again.
 
 use super::{rows::Row, step::Step, Matcher, MatcherError};
 use crate::{AccountId, Order, OrderId};

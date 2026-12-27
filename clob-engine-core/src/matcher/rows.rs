@@ -257,9 +257,12 @@ fn encode_entries<E: Encode, O: Output + ?Sized>(
 	// A map has no more entries than fit `u32`, or it could not be read back. These bytes are the
 	// same up to there.
 	Compact(count as u64).encode_to(dest);
+	let mut written = 0usize;
 	for entry in entries {
 		entry.encode_to(dest);
+		written = written.wrapping_add(1);
 	}
+	debug_assert_eq!(written, count, "the entries are miscounted");
 }
 
 /// The rows while a record applies, with the row of the account that acts moved out of the map: the

@@ -195,12 +195,13 @@ impl Ledger {
 	) -> Reply {
 		let (markets, routes) = (&self.markets, &self.config.routes);
 		let paid = self.rows.change(who, |row| {
-			let need = amount.saturating_sub(row.free(asset));
-			let next = (need > 0)
-				.then(|| next_group(row, markets, routes, asset, asked))
-				.flatten();
-			match next {
-				Some(to) => Err((to, need)),
+			let need = amount.checked_sub(row.free(asset));
+			let ask = need.filter(|need| *need > 0).and_then(|need| {
+				let to = next_group(row, markets, routes, asset, asked)?;
+				Some((to, need))
+			});
+			match ask {
+				Some(ask) => Err(ask),
 				None => Ok(row.take_up_to(asset, amount)),
 			}
 		});

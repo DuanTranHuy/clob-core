@@ -10,7 +10,7 @@ use crate::{
 };
 use clob_engine_core::{AgentId, BalanceError, EngineMode, Output, RejectReason, Return};
 use proptest::prelude::*;
-use scale_codec::{Decode, Encode};
+use scale_codec::{Decode, Encode, EncodeLike};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Balances = BTreeMap<(AccountId, AssetKind), u128>;
@@ -60,6 +60,14 @@ fn a_ledger_encodes_its_rows_as_three_maps() {
 	assert_eq!(ledger.available(&acct(2), QUOTE), 5);
 	assert_eq!(ledger.open_legs(&acct(2), 0), 1);
 	assert!(ledger.has_account(&acct(2)));
+}
+
+/// So that a reference to one encodes where the codec wants the value.
+#[test]
+fn a_ledger_stands_for_its_own_encoding() {
+	fn encodes_like<T: EncodeLike<Ledger>>() {}
+	encodes_like::<Ledger>();
+	encodes_like::<&Ledger>();
 }
 
 /// Each fault is refused, and of two the one that is listed first here is named, whichever account
@@ -189,6 +197,37 @@ fn a_failed_last_return_leaves_the_rows_as_they_were() {
 		assert_eq!(after.receive_record(1, 1, &returns), Err(error));
 		assert_eq!(after, before);
 		assert_eq!(after.encode(), parts.encode());
+	}
+}
+
+/// Accounts 1 and 2 have one leg and nothing else, so closing it removes their rows. The last entry
+/// does not fit, and they come back.
+#[test]
+fn a_failed_last_return_brings_removed_rows_back() {
+	let mut parts = Parts::sound();
+	parts.balances.clear();
+	parts.windows.clear();
+	let before = parts.decode().unwrap();
+	let legs = [closed(1, 1), closed(2, 1), closed(9, 1)];
+	let mut gone = before.clone();
+	gone.receive_record(1, 1, &legs[..2]).unwrap();
+	assert_eq!(gone.rows, Rows::default());
+	let too_many = LedgerError::TooManyClosed {
+		account: acct(9),
+		market: 0,
+		open: 0,
+		closed: 1,
+	};
+	let run = Returns::from_run(1, 1, 1, legs).unwrap().unwrap();
+	for receive in [
+		&(|ledger: &mut Ledger| ledger.receive_record(1, 1, &legs)) as &dyn Fn(&mut Ledger) -> _,
+		&|ledger| ledger.receive(&run),
+	] {
+		let mut after = before.clone();
+		assert_eq!(receive(&mut after), Err(too_many.clone()));
+		assert_eq!(after, before);
+		assert_eq!(after.encode(), parts.encode());
+		after.rows.assert_tidy();
 	}
 }
 
