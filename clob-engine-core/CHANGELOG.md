@@ -4,6 +4,36 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+Breaking: this crate is now the matcher alone. Accounts have left it: free balances, nonces,
+trading keys, deposits, and withdrawals belong to a ledger that you bring. There is one,
+[`andvari`](https://github.com/DuanTranHuy/andvari), which is not released yet. A 0.2 exchange
+cannot be carried over: 0.2 snapshots (version 7) are refused, 0.2 records do not replay, and
+there is no converter. Start 0.3 from an empty state.
+
+### Changed
+
+- **Breaking:** `Engine` is now `Matcher`, `Record` is `MatcherRecord`, `Input` is
+  `MatcherInput`, and `CoreError` is `MatcherError`. `Matcher::apply` returns `Applied`: the
+  outputs, and the money to give back to its accounts as `Return`s.
+- **Breaking:** an order, a stop, an amend, and a cancel arrive in a `Message` from a ledger. An
+  order brings the money that pays for it as `Funds`, already taken off the account.
+  `lock::order_funds` and `lock::stop_lock` say how much it needs. What the matcher does not lock
+  or spend comes back in the same record.
+- **Breaking:** the matcher checks no signature, nonce window, or expiry, and knows no free
+  balance. `Deposited`, `WithdrawRequested`, `TreasurySet`, `ApproveAgent`, and `RevokeAgent` are
+  no longer inputs, and `Balances`, `Balance`, `AgentGrant`, `ChainCursor`, and `Payout` are gone.
+- **Breaking:** `encode_matcher_snapshot` and `decode_matcher_snapshot` replace `encode_snapshot`,
+  `decode_snapshot`, and `Snapshot`. `MATCHER_SNAPSHOT_VERSION` is 8.
+- **Breaking:** `BatchBuilder::observe` is now `observe_leaf`, and takes the record's `seq` and
+  leaf hash in place of the record.
+- `Output`, `Fill`, `RejectReason`, and `CancelReason` are unchanged.
+- An account's balances, open-order counts, and order ids are kept in one row, so a record walks
+  an account once.
+- A matcher that returned an `Err` after it had changed its state marks itself: its snapshot is
+  refused when it is read.
+
 ## [0.2.1] - 2026-12-22
 
 ### Changed
