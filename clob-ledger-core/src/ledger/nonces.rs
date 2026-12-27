@@ -33,12 +33,7 @@ impl Ledger {
 		nonce: u64,
 		now: Timestamp,
 	) -> Result<(), RejectReason> {
-		check_lead(signer, nonce, now)?;
-		let window = self.nonces.get(account);
-		if window.is_some_and(|window| !window.is_fresh(nonce)) {
-			return Err(RejectReason::NonceReused);
-		}
-		Ok(())
+		check_window(self.nonces.get(account), signer, nonce, now)
 	}
 
 	/// Uses up a nonce that `check_nonce` passed.
@@ -80,12 +75,28 @@ pub(super) fn fresh_nonce<'a>(
 	nonce: u64,
 	now: Timestamp,
 ) -> Result<FreshNonce<'a>, RejectReason> {
-	check_lead(signer, nonce, now)?;
 	let window = windows.entry(*account);
-	if matches!(&window, Entry::Occupied(window) if !window.get().is_fresh(nonce)) {
+	let used = match &window {
+		Entry::Occupied(window) => Some(window.get()),
+		Entry::Vacant(_) => None,
+	};
+	check_window(used, signer, nonce, now)?;
+	Ok(FreshNonce { window, nonce })
+}
+
+/// The nonce rule: `nonce` is not too far ahead of `now` for `signer`, and is fresh in the
+/// account's `window`, if it has one.
+fn check_window(
+	window: Option<&NonceWindow>,
+	signer: &Signer,
+	nonce: u64,
+	now: Timestamp,
+) -> Result<(), RejectReason> {
+	check_lead(signer, nonce, now)?;
+	if window.is_some_and(|window| !window.is_fresh(nonce)) {
 		return Err(RejectReason::NonceReused);
 	}
-	Ok(FreshNonce { window, nonce })
+	Ok(())
 }
 
 /// A full window refuses every nonce below its lowest. Without this check a few hundred nonces
