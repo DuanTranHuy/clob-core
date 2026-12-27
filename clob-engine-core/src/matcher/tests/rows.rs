@@ -143,6 +143,11 @@ fn a_closed_order_leaves_nothing_behind() {
 		assert_eq!(row.close(market, id, nonce), corrupt(id));
 	}
 	assert_eq!(row, before);
+	let mut unlisted = before.clone();
+	unlisted.ids.remove(5);
+	let broken = unlisted.clone();
+	assert_eq!(unlisted.close(0, 5, 50), corrupt(5), "the id is not");
+	assert_eq!(unlisted, broken);
 	row.close(0, 5, 50).unwrap();
 	assert_eq!((row.open_count(0), row.open_count(1)), (0, 1));
 	row.close(1, 6, 60).unwrap();

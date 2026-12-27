@@ -365,7 +365,7 @@ impl Ledger {
 				self.rows.change(&cancel.account, |row| {
 					row.check_nonce(&cancel.signer, cancel.nonce, now)?;
 					row.spend_nonce(cancel.nonce);
-					let markets = row.legs.iter().map(|(market, _)| market);
+					let markets = row.all_legs().map(|(market, _)| market);
 					let in_scope =
 						markets.filter(|market| cancel.market.is_none_or(|scope| scope == *market));
 					Ok(in_scope

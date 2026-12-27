@@ -264,8 +264,7 @@ fn next_group(
 	asset: AssetKind,
 	asked: Option<GroupId>,
 ) -> Option<GroupId> {
-	row.legs
-		.iter()
+	row.all_legs()
 		.map(|(market, _)| market)
 		.filter(|market| {
 			let config = markets.get(market);

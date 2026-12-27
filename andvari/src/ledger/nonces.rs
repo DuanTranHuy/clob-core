@@ -49,7 +49,7 @@ impl Ledger {
 	/// Money that orders hold is not seen here; placing them spent a nonce.
 	pub fn has_account(&self, account: &AccountId) -> bool {
 		let row = self.rows.get(account);
-		row.is_some_and(|row| row.window.is_some() || !row.free.is_empty())
+		row.is_some_and(|row| row.window.is_some() || row.balances().next().is_some())
 	}
 }
 

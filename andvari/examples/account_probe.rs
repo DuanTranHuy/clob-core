@@ -5,7 +5,8 @@
 //!
 //! A machine that does something else for a moment makes any record slow. So with more than one
 //! round the same records run again, and the time of a record is its fastest one: a pause that
-//! comes back every time at the same record is the exchange's own.
+//! comes back every time at the same record is the exchange's own. One that does not may be the
+//! system's allocator giving memory back, all of it in the one `free` that sets it off.
 
 use andvari::{decode_fused_snapshot, encode_fused_snapshot, Fused, Input, Record};
 use clob_engine_core::{

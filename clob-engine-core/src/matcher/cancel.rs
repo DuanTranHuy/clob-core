@@ -73,13 +73,17 @@ impl Step<'_> {
 	pub(super) fn cancel_all(&mut self, cancel: &CancelAll) -> Result<Vec<Output>, MatcherError> {
 		// The ids are fixed before the first cancel: what is open when the record applies is
 		// what goes, all of it in this one record.
-		let mut ids = Vec::new();
-		for id in self.open_ids(&cancel.account) {
-			let (_, market) = owner_and_market(self.orders, self.stops, id)
-				.ok_or(MatcherError::BookCorrupt(id))?;
-			if cancel.market.is_none_or(|scope| scope == market) {
-				ids.push(id);
+		let mut ids = self.open_ids(&cancel.account);
+		let mut unknown = None;
+		ids.retain(|id| match owner_and_market(self.orders, self.stops, *id) {
+			Some((_, market)) => cancel.market.is_none_or(|scope| scope == market),
+			None => {
+				unknown.get_or_insert(*id);
+				false
 			}
+		});
+		if let Some(id) = unknown {
+			return Err(MatcherError::BookCorrupt(id));
 		}
 		let count = u32::try_from(ids.len()).map_err(|_| MatcherError::Overflow)?;
 		let mut outputs = Vec::with_capacity(ids.len() + 1);

@@ -47,30 +47,24 @@ impl Row {
 		id: OrderId,
 		nonce: u64,
 	) -> Result<(), MatcherError> {
-		if !self.lists(market, id, nonce) {
-			return Err(MatcherError::BookCorrupt(id));
+		let corrupt = MatcherError::BookCorrupt(id);
+		let Some(count) = self.slots.get(market).copied() else {
+			return Err(corrupt);
+		};
+		if self.nonces.remove_if(nonce, |found| found == id).is_none() {
+			return Err(corrupt);
 		}
-		self.unlist(market, id, nonce);
-		Ok(())
-	}
-
-	/// Takes out what [`Row::lists`] has found.
-	fn unlist(&mut self, market: MarketId, id: OrderId, nonce: u64) {
-		self.ids.remove(id);
-		self.nonces.remove(nonce);
-		match self.slots.get_mut(market) {
-			Some(count) if *count > 1 => *count -= 1,
+		if self.ids.remove(id).is_none() {
+			self.nonces.set(nonce, id);
+			return Err(corrupt);
+		}
+		match count.checked_sub(1) {
+			Some(left) if left > 0 => self.slots.set(market, left),
 			_ => {
 				self.slots.remove(market);
 			}
 		}
-	}
-
-	/// Whether the account has the resting order or stop `id` in both indexes and a slot for it.
-	fn lists(&self, market: MarketId, id: OrderId, nonce: u64) -> bool {
-		self.ids.get(id).is_some()
-			&& self.nonces.get(nonce) == Some(id)
-			&& self.slots.get(market).is_some()
+		Ok(())
 	}
 
 	/// Pays `amount` of `asset` for a fill of the resting `order`, out of what it locks, and closes
@@ -82,15 +76,12 @@ impl Row {
 		amount: u128,
 		last: bool,
 	) -> Result<(), MatcherError> {
-		let broken = last && !self.lists(order.market, order.id, order.nonce);
-		// A lock that falls short is the first thing wrong, and `release` says so.
-		if broken && self.locked(asset) >= amount {
-			return Err(MatcherError::BookCorrupt(order.id));
+		// A lock that falls short is the first thing wrong, and `release` says so and changes
+		// nothing. Otherwise it cannot fail.
+		if last && self.locked(asset) >= amount {
+			self.close(order.market, order.id, order.nonce)?;
 		}
 		self.release(asset, amount)?;
-		if last {
-			self.unlist(order.market, order.id, order.nonce);
-		}
 		Ok(())
 	}
 }

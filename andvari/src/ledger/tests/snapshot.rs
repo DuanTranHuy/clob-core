@@ -69,7 +69,7 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 		(
 			"no legs, or legs in a market that is not listed, are stored",
 			|l| {
-				l.rows.change(&acct(2), |row| row.legs.set(0, 0));
+				l.rows.change(&acct(2), |row| row.store_no_legs(0));
 			},
 		),
 		("an account without agent grants is stored", |l| {

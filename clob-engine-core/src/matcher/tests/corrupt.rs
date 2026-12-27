@@ -164,6 +164,27 @@ fn a_broken_index_is_fatal() {
 	assert_eq!(twice, Err(MatcherError::BookCorrupt(order)));
 }
 
+/// Cancel-all looks at all its orders before it cancels the first.
+#[test]
+fn a_cancel_all_that_misses_an_order_cancels_none() {
+	let mut h = funded();
+	h.place(limit(acct(1), Side::Buy, 47, 1, 1));
+	h.place(limit(acct(1), Side::Buy, 48, 1, 2));
+	let missing = h.seq;
+	assert!(h.matcher.orders.remove(&missing).is_some());
+	let before = h.matcher.clone();
+	for scope in [None, Some(0), Some(9)] {
+		let cancel = cancel_all(acct(1), scope);
+		let answer = h.matcher.apply(&MatcherRecord {
+			seq: h.seq + 1,
+			timestamp: h.now,
+			input: message(h.seq + 1, Message::CancelAll { cancel }),
+		});
+		assert_eq!(answer, Err(MatcherError::BookCorrupt(missing)));
+		assert_eq!(h.matcher, before);
+	}
+}
+
 /// An error in the middle of a record leaves the money it was moving where a snapshot shows it.
 #[test]
 fn a_snapshot_after_a_fatal_error_is_refused() {

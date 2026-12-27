@@ -301,6 +301,21 @@ fn an_account_that_withdraws_everything_leaves_no_row() {
 	assert!(h.ledger.has_account(&acct(1)));
 }
 
+/// An account that left keeps its row for the nonces, so there will be many that hold nothing else.
+#[test]
+fn a_row_with_only_nonces_is_small() {
+	assert!(size_of::<Row>() <= size_of::<NonceWindow>() + size_of::<usize>());
+	let mut rows = Rows::default();
+	rows.change(&acct(1), |row| {
+		row.spend_nonce(1);
+		row.set_free(BASE, 5);
+	});
+	// It checks that nothing is kept for what is gone.
+	rows.change(&acct(1), |row| row.set_free(BASE, 0));
+	rows.assert_tidy();
+	assert!(rows.get(&acct(1)).is_some());
+}
+
 #[test]
 fn a_change_that_empties_a_row_or_does_nothing_stores_none() {
 	let mut rows = Rows::default();

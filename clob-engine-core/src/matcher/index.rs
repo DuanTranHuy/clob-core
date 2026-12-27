@@ -2,7 +2,7 @@
 //! open and for the thousands a market maker may have.
 
 use super::few::Few;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 /// Values by a `u64` key, in key order. Up to [`MOST_FEW`] entries are a [`Few`], which is small
 /// and quick. More are a map: moving the rest of a long list for every removal would make
@@ -50,9 +50,20 @@ impl<V: Copy> Index<V> {
 
 	/// Takes the value of `key` out. The last one to go frees the memory.
 	pub(super) fn remove(&mut self, key: u64) -> Option<V> {
+		self.remove_if(key, |_| true)
+	}
+
+	/// The same if the value is `right`, and nothing otherwise. A long index is searched once.
+	pub(super) fn remove_if(&mut self, key: u64, right: impl FnOnce(V) -> bool) -> Option<V> {
 		let value = match self {
-			Index::Few(few) => few.remove(key),
-			Index::Many(many) => many.remove(&key),
+			Index::Few(few) => {
+				let found = few.get(key).copied()?;
+				right(found).then(|| few.remove(key)).flatten()
+			}
+			Index::Many(many) => match many.entry(key) {
+				Entry::Occupied(place) if right(*place.get()) => Some(place.remove()),
+				_ => None,
+			},
 		};
 		if matches!(self, Index::Many(many) if many.is_empty()) {
 			*self = Index::default();
@@ -135,6 +146,9 @@ mod tests {
 					index.set(key, value);
 					model.insert(key, value);
 				} else {
+					let before = index.clone();
+					prop_assert_eq!(index.remove_if(key, |_| false), None);
+					prop_assert_eq!(&index, &before);
 					prop_assert_eq!(index.remove(key), model.remove(&key));
 				}
 				prop_assert_eq!(index.get(key), model.get(&key).copied());

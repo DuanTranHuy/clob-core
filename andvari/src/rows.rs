@@ -5,7 +5,10 @@ use crate::{few::Few, nonce::NonceWindow};
 use clob_engine_core::{AccountId, BalanceError};
 use clob_primitives::{AssetKind, MarketId};
 use scale_codec::{Compact, Encode, Output};
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::{
+	collections::{btree_map::Entry, BTreeMap},
+	iter,
+};
 
 /// What [`Rows::encode_balances`] writes: every free balance by `(account, asset)`.
 pub(crate) type StoredBalances = BTreeMap<(AccountId, AssetKind), u128>;
@@ -14,26 +17,73 @@ pub(crate) type StoredBalances = BTreeMap<(AccountId, AssetKind), u128>;
 pub(crate) type StoredLegs = BTreeMap<(AccountId, MarketId), u32>;
 
 /// What the ledger keeps of one account.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// The nonces of an account that has left stay for ever, so what it no longer has must not take
+/// room beside them: the rest is apart, and there only while it says something.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Row {
-	/// Its free balances, in the asset's smallest units. Zeros are not stored.
-	pub(crate) free: Few<AssetKind, u128>,
-	/// The orders and stops sent to a matcher that it has not reported finished, per market.
-	/// Zeros are not stored.
-	pub(crate) legs: Few<MarketId, u32>,
 	/// The nonces it has used; `None` before the first. It is never removed.
 	pub(crate) window: Option<NonceWindow>,
+	/// What it has. [`Rows::change`] frees an empty one when it is done with the row.
+	active: Option<Box<Active>>,
 }
 
+/// What an account has that can come to nothing again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Active {
+	/// Its free balances, in the asset's smallest units. Zeros are not stored.
+	free: Few<AssetKind, u128>,
+	/// The orders and stops sent to a matcher that it has not reported finished, per market.
+	/// Zeros are not stored.
+	legs: Few<MarketId, u32>,
+}
+
+impl Active {
+	fn is_empty(&self) -> bool {
+		self.free.is_empty() && self.legs.is_empty()
+	}
+}
+
+/// An empty part is the same as none.
+impl PartialEq for Row {
+	fn eq(&self, other: &Row) -> bool {
+		self.window == other.window && self.active() == other.active()
+	}
+}
+
+impl Eq for Row {}
+
 impl Row {
+	fn active(&self) -> Option<&Active> {
+		self.active.as_deref().filter(|active| !active.is_empty())
+	}
+
 	/// The free balance in `asset`; zero if none is stored.
 	pub(crate) fn free(&self, asset: AssetKind) -> u128 {
-		self.free.get(asset).copied().unwrap_or_default()
+		let active = self.active.as_ref();
+		active
+			.and_then(|active| active.free.get(asset).copied())
+			.unwrap_or_default()
+	}
+
+	/// Every free balance, by asset.
+	pub(crate) fn balances(&self) -> impl Iterator<Item = (AssetKind, u128)> + '_ {
+		let active = self.active.iter();
+		active.flat_map(|active| active.free.iter().map(|(asset, amount)| (asset, *amount)))
 	}
 
 	/// The open legs in `market`; zero if none are stored.
 	pub(crate) fn legs(&self, market: MarketId) -> u32 {
-		self.legs.get(market).copied().unwrap_or_default()
+		let active = self.active.as_ref();
+		active
+			.and_then(|active| active.legs.get(market).copied())
+			.unwrap_or_default()
+	}
+
+	/// Every count of open legs, by market.
+	pub(crate) fn all_legs(&self) -> impl Iterator<Item = (MarketId, u32)> + '_ {
+		let active = self.active.iter();
+		active.flat_map(|active| active.legs.iter().map(|(market, open)| (market, *open)))
 	}
 
 	/// What the free balance would be after a credit of `amount`.
@@ -49,10 +99,14 @@ impl Row {
 
 	/// Adds `amount` to the free balance. On an error nothing changes.
 	pub(crate) fn credit(&mut self, asset: AssetKind, amount: u128) -> Result<(), BalanceError> {
-		if let Some(balance) = self.free.get_mut(asset) {
+		if amount == 0 {
+			return Ok(());
+		}
+		let free = &mut self.active.get_or_insert_default().free;
+		if let Some(balance) = free.get_mut(asset) {
 			*balance = balance.checked_add(amount).ok_or(BalanceError::Overflow)?;
-		} else if amount > 0 {
-			self.free.set(asset, amount);
+		} else {
+			free.set(asset, amount);
 		}
 		Ok(())
 	}
@@ -77,32 +131,49 @@ impl Row {
 
 	/// Replaces the free balance.
 	pub(crate) fn set_free(&mut self, asset: AssetKind, balance: u128) {
-		if balance == 0 {
-			self.free.remove(asset);
-		} else {
-			self.free.set(asset, balance);
+		if balance > 0 {
+			let active = self.active.get_or_insert_default();
+			active.free.set(asset, balance);
+		} else if let Some(active) = &mut self.active {
+			active.free.remove(asset);
 		}
 	}
 
 	/// Replaces the count of open legs.
 	pub(crate) fn set_legs(&mut self, market: MarketId, open: u32) {
-		if open == 0 {
-			self.legs.remove(market);
-		} else {
-			self.legs.set(market, open);
+		if open > 0 {
+			let active = self.active.get_or_insert_default();
+			active.legs.set(market, open);
+		} else if let Some(active) = &mut self.active {
+			active.legs.remove(market);
+		}
+	}
+
+	/// Stores a count of 0, which no record does.
+	#[cfg(test)]
+	pub(crate) fn store_no_legs(&mut self, market: MarketId) {
+		let active = self.active.get_or_insert_default();
+		active.legs.set(market, 0);
+	}
+
+	/// Frees what holds nothing.
+	fn settle(&mut self) {
+		if self.active.is_some() && self.active().is_none() {
+			self.active = None;
 		}
 	}
 
 	/// Whether it says no more than having no row.
 	fn is_empty(&self) -> bool {
-		self.free.is_empty() && self.legs.is_empty() && self.window.is_none()
+		self.window.is_none() && self.active().is_none()
 	}
 
 	fn sizes(&self) -> Sizes {
+		let active = self.active.as_ref();
 		Sizes {
-			balances: self.free.iter().len(),
+			balances: active.map_or(0, |active| active.free.iter().len()),
 			windows: usize::from(self.window.is_some()),
-			legs: self.legs.iter().len(),
+			legs: active.map_or(0, |active| active.legs.iter().len()),
 		}
 	}
 }
@@ -154,26 +225,39 @@ impl Rows {
 		if balances.values().any(|amount| *amount == 0) {
 			return Err("a zero balance is stored");
 		}
-		let sizes = Sizes {
-			windows: windows.len(),
-			..Sizes::default()
-		};
-		let with_window = |window| Row {
-			window: Some(window),
-			..Row::default()
-		};
-		let rows = windows
-			.into_iter()
-			.map(|(account, window)| (account, with_window(window)))
-			.collect();
-		let mut rows = Rows { rows, sizes };
-		for ((account, asset), amount) in balances {
-			rows.change(&account, |row| row.free.set(asset, amount));
-		}
-		for ((account, market), open) in legs {
-			rows.change(&account, |row| row.legs.set(market, open));
-		}
-		Ok(rows)
+		// All three are sorted by account, so they are read side by side, and the rows come out in
+		// their order.
+		let mut balances = balances.into_iter().peekable();
+		let mut windows = windows.into_iter().peekable();
+		let mut legs = legs.into_iter().peekable();
+		let mut sizes = Sizes::default();
+		let rows = iter::from_fn(|| {
+			let next = [
+				balances.peek().map(|((account, _), _)| *account),
+				windows.peek().map(|(account, _)| *account),
+				legs.peek().map(|((account, _), _)| *account),
+			];
+			let next = next.into_iter().flatten().min()?;
+			let mut row = Row::default();
+			while let Some(((_, asset), amount)) =
+				balances.next_if(|((account, _), _)| *account == next)
+			{
+				let active = row.active.get_or_insert_default();
+				active.free.set(asset, amount);
+			}
+			row.window = windows
+				.next_if(|(account, _)| *account == next)
+				.map(|(_, window)| window);
+			while let Some(((_, market), open)) = legs.next_if(|((account, _), _)| *account == next)
+			{
+				let active = row.active.get_or_insert_default();
+				active.legs.set(market, open);
+			}
+			sizes = sizes.plus(row.sizes());
+			Some((next, row))
+		});
+		let rows = rows.collect();
+		Ok(Rows { rows, sizes })
 	}
 
 	/// The row of `account`, if it has anything.
@@ -193,6 +277,7 @@ impl Rows {
 				let row = place.get_mut();
 				let others = self.sizes.minus(row.sizes());
 				let answer = how(row);
+				row.settle();
 				self.sizes = others.plus(row.sizes());
 				if row.is_empty() {
 					place.remove();
@@ -202,6 +287,7 @@ impl Rows {
 			Entry::Vacant(place) => {
 				let mut row = Row::default();
 				let answer = how(&mut row);
+				row.settle();
 				if !row.is_empty() {
 					self.sizes = self.sizes.plus(row.sizes());
 					place.insert(row);
@@ -234,24 +320,17 @@ impl Rows {
 	/// Every free balance, sorted by `(account, asset)`.
 	pub(crate) fn balances(&self) -> impl Iterator<Item = ((AccountId, AssetKind), u128)> + '_ {
 		self.rows.iter().flat_map(|(account, row)| {
-			let balances = row.free.iter();
-			balances.map(|(asset, amount)| ((*account, asset), *amount))
+			let balances = row.balances();
+			balances.map(|(asset, amount)| ((*account, asset), amount))
 		})
 	}
 
 	/// Every count of open legs, sorted by `(account, market)`.
 	pub(crate) fn legs(&self) -> impl Iterator<Item = ((AccountId, MarketId), u32)> + '_ {
 		self.rows.iter().flat_map(|(account, row)| {
-			let legs = row.legs.iter();
-			legs.map(|(market, open)| ((*account, market), *open))
+			let legs = row.all_legs();
+			legs.map(|(market, open)| ((*account, market), open))
 		})
-	}
-
-	/// Every nonce window, by account.
-	fn windows(&self) -> impl Iterator<Item = (AccountId, &NonceWindow)> + '_ {
-		self.rows
-			.iter()
-			.filter_map(|(account, row)| Some((*account, row.window.as_ref()?)))
 	}
 
 	/// How many bytes to make room for to encode all of it, by the rule that the codec has for
@@ -274,23 +353,30 @@ impl Rows {
 
 	/// Encodes the free balances as [`StoredBalances`].
 	pub(crate) fn encode_balances<O: Output + ?Sized>(&self, dest: &mut O) {
-		encode_entries(self.sizes.balances, self.balances(), dest);
+		encode_part(self.sizes.balances, self.rows.iter(), Row::balances, dest);
 	}
 
 	/// Encodes the nonce windows as one map by account.
 	pub(crate) fn encode_windows<O: Output + ?Sized>(&self, dest: &mut O) {
-		encode_entries(self.sizes.windows, self.windows(), dest);
+		encode_part(
+			self.sizes.windows,
+			self.rows.iter(),
+			|row| row.window.iter(),
+			dest,
+		);
 	}
 
 	/// Encodes the counts of open legs as [`StoredLegs`].
 	pub(crate) fn encode_legs<O: Output + ?Sized>(&self, dest: &mut O) {
-		encode_entries(self.sizes.legs, self.legs(), dest);
+		encode_part(self.sizes.legs, self.rows.iter(), Row::all_legs, dest);
 	}
 
 	/// Panics if an empty row or a zero is stored, or if the entries are miscounted.
 	#[cfg(test)]
 	pub(crate) fn assert_tidy(&self) {
 		assert!(!self.rows.values().any(Row::is_empty), "an empty row");
+		let mut parts = self.rows.values().filter_map(|row| row.active.as_ref());
+		assert!(!parts.any(|part| part.is_empty()), "an empty part");
 		assert!(self.balances().all(|(_, amount)| amount > 0), "a zero");
 		assert!(self.legs().all(|(_, open)| open > 0), "a zero count");
 		let sizes = self.rows.values().map(Row::sizes);
@@ -298,19 +384,28 @@ impl Rows {
 	}
 }
 
-/// Encodes a map of these `entries`, which are `count` and sorted.
-fn encode_entries<E: Encode, O: Output + ?Sized>(
+/// Encodes a map or a set of the entries that `part` gives of each of `rows`, with the account in
+/// front of each. The rows are sorted by account, and there are `count` entries.
+fn encode_part<'a, E: Encode, P: Iterator<Item = E>, O: Output + ?Sized>(
 	count: usize,
-	entries: impl Iterator<Item = E>,
+	rows: impl Iterator<Item = (&'a AccountId, &'a Row)>,
+	part: impl Fn(&'a Row) -> P,
 	dest: &mut O,
 ) {
 	// A map has no more entries than fit `u32`, or it could not be read back. These bytes are the
 	// same up to there.
 	Compact(count as u64).encode_to(dest);
+	// To walk over every account and find nothing would still take its time.
+	if count == 0 {
+		debug_assert_eq!(rows.flat_map(|(_, row)| part(row)).count(), 0);
+		return;
+	}
 	let mut written = 0usize;
-	for entry in entries {
-		entry.encode_to(dest);
-		written = written.wrapping_add(1);
+	for (account, row) in rows {
+		for entry in part(row) {
+			(account, entry).encode_to(dest);
+			written = written.wrapping_add(1);
+		}
 	}
 	debug_assert_eq!(written, count, "the entries are miscounted");
 }
