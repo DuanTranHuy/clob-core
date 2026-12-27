@@ -101,7 +101,24 @@ fn forwarded(input: &Input) -> MatcherInput {
 		Input::FeeAccountSet { account } => MatcherInput::FeeAccountSet { account },
 		Input::RunTriggeredStop => MatcherInput::RunTriggeredStop,
 		Input::Unfrozen { epoch, .. } => MatcherInput::Unfrozen { epoch },
-		_ => MatcherInput::Advance,
+		// Listed one by one, so that a new variant does not compile until it is placed.
+		Input::Deposited { .. }
+		| Input::TreasurySet { .. }
+		| Input::PlaceOrder(_)
+		| Input::CancelOrder(_)
+		| Input::WithdrawRequested { .. }
+		| Input::Withdrawn { .. }
+		| Input::WithdrawFailed { .. }
+		| Input::EmergencyWithdrawn { .. }
+		| Input::ChainBlock { .. }
+		| Input::WithdrawRejected { .. }
+		| Input::BatchSettled { .. }
+		| Input::CancelAll(_)
+		| Input::ApproveAgent(_)
+		| Input::RevokeAgent(_)
+		| Input::Amend(_)
+		| Input::PlaceStop(_)
+		| Input::Returns(_) => MatcherInput::Advance,
 	}
 }
 
@@ -343,6 +360,13 @@ fn exchanges_with_another_past_go_on_the_same() {
 	step(&mut all, stop(3, 60, 4));
 	step(&mut all, order(3, Side::Sell, 70, 1, 5));
 	step(&mut all, order(1, Side::Buy, 40, 1, 3));
+	// Read back with all of that open. One of the two was read back before.
+	let matcher = &all[0].split.matcher;
+	assert_eq!(matcher.open_orders().count(), 3);
+	assert_eq!(matcher.open_stops().count(), 1);
+	let read_back = [all[0].restored(), all[4].restored()];
+	all.extend(read_back);
+	assert_same(&all, &"reading back with orders open");
 	let cancel_all = Input::CancelAll(CancelAll {
 		account: acct(3),
 		market: None,
@@ -416,7 +440,7 @@ proptest! {
 	#![proptest_config(ProptestConfig::with_cases(24))]
 
 	/// Random journals, with refused records and new epochs: an exchange that is read back every
-	/// so often goes on like the one that never stopped.
+	/// so often, each time from what it was read back to before, goes on like the one that never stopped.
 	#[test]
 	fn an_exchange_that_was_read_back_goes_on_the_same(
 		case in prop_oneof![any_case(), epoch_case()],
@@ -430,7 +454,7 @@ proptest! {
 		case.play(|record| {
 			records += 1;
 			if records.is_multiple_of(every) {
-				both[1] = both[0].restored();
+				both[1] = both[1].restored();
 			}
 			let [ours, theirs] = both.each_mut().map(|machine| machine.apply_record(record));
 			prop_assert_eq!(&ours, &theirs, "{:?}", record);
