@@ -10,8 +10,7 @@ you what traded, and gives back the money that no order needs.
 
 It does no I/O and reads no clock, so replaying the same records gives the same result. You bring
 the accounts, the storage, the network, and the signature checks. For the accounts there is
-[`andvari`](https://github.com/DuanTranHuy/clob-core/tree/main/andvari), which
-is not released yet.
+[`andvari`](https://github.com/DuanTranHuy/andvari), which is not released yet.
 
 ## [Change log](https://github.com/DuanTranHuy/clob-core/blob/main/clob-engine-core/CHANGELOG.md)
 
@@ -65,11 +64,13 @@ fn send(
 
 The [documentation](https://docs.rs/clob-engine-core) has an example that opens a market and makes
 a trade. For a full program with accounts, see
-[`first_trade.rs`](https://github.com/DuanTranHuy/clob-core/blob/main/andvari/examples/first_trade.rs)
-in the repository:
+[`first_trade.rs`](https://github.com/DuanTranHuy/andvari/blob/main/examples/first_trade.rs)
+in the `andvari` repository:
 
 ```sh
-cargo run -p andvari --example first_trade
+git clone https://github.com/DuanTranHuy/andvari
+cd andvari
+cargo run --example first_trade
 ```
 
 ## What you can send

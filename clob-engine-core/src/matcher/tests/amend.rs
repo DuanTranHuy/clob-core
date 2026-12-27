@@ -1,5 +1,5 @@
 //! `Message::Amend`: shrinking an order in place and sending it through the match loop again.
-//! `amend_funds` covers the money and the legs, and `andvari/src/fused/tests/amend.rs`
+//! `amend_funds` covers the money and the legs, and `src/fused/tests/amend.rs` of `andvari`
 //! what the ledger checks.
 
 use super::*;

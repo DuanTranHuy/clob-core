@@ -17,12 +17,6 @@ name = "clob-engine-core"
 # Keep the engine's tags as they are. `clob-primitives` uses the default, with its name in front.
 git_tag_name = "v{{ version }}"
 
-# Not released yet: the name and the API may still change. It needs the engine, so release that
-# first.
-[[package]]
-name = "andvari"
-release = false
-
 [changelog]
 body = """
 

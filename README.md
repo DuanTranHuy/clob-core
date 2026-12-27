@@ -14,15 +14,15 @@ process, or build your own accounts around the matcher.
 | Crate | What it is |
 | --- | --- |
 | [`clob-engine-core`](clob-engine-core) | The matcher. **Start here** for features and usage. |
-| [`andvari`](andvari) | The ledger, and both halves joined. Not released yet. |
+| [`andvari`](https://github.com/DuanTranHuy/andvari) | The ledger, and both halves joined. In its own repository, not released yet. |
 | [`clob-primitives`](clob-primitives) | Shared market, asset, and settlement batch types. |
 
 ## Try it
 
 ```sh
-git clone https://github.com/DuanTranHuy/clob-core
-cd clob-core
-cargo run -p andvari --example first_trade
+git clone https://github.com/DuanTranHuy/andvari
+cd andvari
+cargo run --example first_trade
 ```
 
 ## Develop
