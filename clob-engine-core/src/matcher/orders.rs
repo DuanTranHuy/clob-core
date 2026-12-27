@@ -59,6 +59,7 @@ impl Step<'_> {
 			.orders
 			.remove(&id)
 			.ok_or(MatcherError::BookCorrupt(id))?;
+		*self.changed = true;
 		let on_book = self.markets.get_mut(&order.market).is_some_and(|market| {
 			market
 				.book

@@ -119,6 +119,7 @@ impl Step<'_> {
 			.stops
 			.remove(&id)
 			.ok_or(MatcherError::BookCorrupt(id))?;
+		*self.changed = true;
 		if !self.stops_by_market.remove(&(stop.market, id)) {
 			return Err(MatcherError::BookCorrupt(id));
 		}

@@ -99,6 +99,7 @@ impl Matcher {
 			triggered: TriggeredQueue::from_stored(stored.triggered)?,
 			stops_by_market: BTreeSet::new(),
 			legs: LegTally::default(),
+			changed: false,
 			fill_cap: FillCap::default(),
 			fee_interval: FeeInterval::default(),
 		};
@@ -150,6 +151,18 @@ impl Implied {
 }
 
 impl Matcher {
+	/// Makes the state of a matcher whose record `seq` failed halfway one that [`check_state`]
+	/// refuses, whatever the record did before it failed. It lists the id `seq` as open. No sound
+	/// state has an order or a stop of that id, since `seq` is above `last_seq`, and without one
+	/// the index is wrong. No money moves.
+	///
+	/// [`check_state`]: Matcher::check_state
+	#[cold]
+	pub(super) fn spoil(&mut self, seq: Seq) {
+		self.rows
+			.change(&AccountId([0; 20]), |row| row.ids.set(seq, ()));
+	}
+
 	/// What every record leaves true and later ones rely on. Decoding refuses a state that
 	/// breaks any of it, since applying a record to it could fail or answer wrongly.
 	pub(super) fn check_state(&self) -> Result<(), &'static str> {

@@ -179,10 +179,24 @@ fn a_snapshot_after_a_fatal_error_is_refused() {
 	};
 	let by_nonce: Fault = |m, _, _| unname(m, 1);
 	let order: Fault = |m, id, _| assert!(m.orders.remove(&id).is_some());
-	// The first fails after the fill moved the money, the second before anything is locked.
-	for (what, fault, tif) in [
-		("after a fill", by_nonce, TimeInForce::Gtc),
-		("before the lock", order, TimeInForce::Fok),
+	// The fee takes all that the maker gets, so nothing is left available. The slots are not in the
+	// snapshot, so reading it would count them right again.
+	let slot: Fault = |m, _, _| {
+		m.markets.get_mut(&0).unwrap().config.maker_fee_bps = 10_000;
+		m.rows.change(&acct(1), |row| row.slots.remove(0)).unwrap();
+	};
+	let free = "the pool holds funds that nothing locks";
+	let index = "an index does not list exactly the orders and stops";
+	// The second fails before anything is locked, the others after the taker paid.
+	for (what, fault, tif, why) in [
+		("after a fill", by_nonce, TimeInForce::Gtc, free),
+		("before the lock", order, TimeInForce::Fok, free),
+		(
+			"after a fill that is all fee",
+			slot,
+			TimeInForce::Gtc,
+			index,
+		),
 	] {
 		let mut broken = h.matcher.clone();
 		fault(&mut broken, maker, 0);
@@ -201,8 +215,227 @@ fn a_snapshot_after_a_fatal_error_is_refused() {
 		let bytes = encode_matcher_snapshot(&broken);
 		assert_eq!(
 			decode_matcher_snapshot(&bytes, last_seq, cap, interval),
-			Err("the pool holds funds that nothing locks"),
+			Err(why),
 			"{what}"
 		);
 	}
+}
+
+/// Every way to break one entry of `m`, by name.
+fn faults(m: &Matcher) -> Vec<(String, Matcher)> {
+	let mut all = vec![];
+	let mut add = |what: String, fault: &dyn Fn(&mut Matcher)| {
+		let mut broken = m.clone();
+		fault(&mut broken);
+		all.push((what, broken));
+	};
+	let orders = m.orders.values().map(|o| (o.account, o.id, o.nonce));
+	let stops = m.stops.values().map(|s| (s.account, s.id, s.nonce));
+	for (account, id, nonce) in orders.chain(stops) {
+		add(format!("id of {id}"), &|m| {
+			m.rows.change(&account, |row| row.ids.remove(id)).unwrap();
+		});
+		add(format!("nonce of {id}"), &|m| {
+			m.rows
+				.change(&account, |row| row.nonces.remove(nonce))
+				.unwrap();
+		});
+		add(format!("order or stop {id}"), &|m| {
+			assert!(m.orders.remove(&id).is_some() || m.stops.remove(&id).is_some());
+		});
+	}
+	for order in m.orders.values() {
+		add(format!("book of {}", order.id), &|m| {
+			let book = &mut m.markets.get_mut(&0).unwrap().book;
+			assert!(book.remove(order.side, order.price_ticks, order.priority, order.id));
+		});
+	}
+	for stop in m.stops.values() {
+		add(format!("market of {}", stop.id), &|m| {
+			assert!(m.stops_by_market.remove(&(0, stop.id)));
+		});
+		add(format!("trigger of {}", stop.id), &|m| {
+			let key = (0, stop.side, stop.trigger_ticks, stop.id);
+			assert!(m.stops_by_trigger.remove(&key).is_some() || m.triggered.remove(stop.id));
+		});
+	}
+	add("no such stop".into(), &|m| {
+		assert!(m.stops_by_market.insert((0, 1)));
+	});
+	for account in [acct(1), acct(2), acct(3)] {
+		for left in [0, 1] {
+			add(format!("slots of {account:?}: {left}"), &|m| {
+				m.rows.change(&account, |row| {
+					row.slots.remove(0);
+					if left > 0 {
+						row.slots.set(0, left);
+					}
+				});
+			});
+		}
+		for asset in [BASE, QUOTE] {
+			add(format!("lock of {account:?} in {asset:?}"), &|m| {
+				m.rows.change(&account, |row| row.balances.remove(asset));
+			});
+		}
+	}
+	all
+}
+
+/// One of everything a record can do to the orders and stops of `m`.
+fn inputs(m: &Matcher, seq: Seq) -> Vec<MatcherInput> {
+	let mut sent = vec![];
+	for (n, side, price) in [
+		(1, Side::Buy, 54),
+		(2, Side::Buy, 54),
+		(2, Side::Buy, 52),
+		(2, Side::Sell, 46),
+	] {
+		let funds = |amount| match side {
+			Side::Buy => quote(amount * 10 * u128::from(price)),
+			Side::Sell => Funds {
+				asset: BASE,
+				amount: amount * 100,
+			},
+		};
+		for (tif, lots) in [
+			(TimeInForce::Gtc, 1),
+			(TimeInForce::Gtc, 9),
+			(TimeInForce::Fok, 2),
+		] {
+			sent.push(Message::Place {
+				order: PlaceOrder {
+					tif,
+					..limit(acct(n), side, price, lots, 90)
+				},
+				funds: funds(u128::from(lots)),
+			});
+		}
+		sent.push(Message::Place {
+			order: market(acct(n), side, 3, 90),
+			funds: funds(3),
+		});
+	}
+	sent.push(stop_with(90));
+	for order in m.orders.values() {
+		// Fewer lots, more lots, and a price that trades.
+		let across = match order.side {
+			Side::Buy => 54,
+			Side::Sell => 46,
+		};
+		for (price_ticks, qty_lots) in [(order.price_ticks, 1), (order.price_ticks, 4), (across, 1)]
+		{
+			for funds in [0, 5_000] {
+				sent.push(Message::Amend {
+					amend: Amend {
+						account: order.account,
+						market: 0,
+						order_nonce: order.nonce,
+						price_ticks,
+						qty_lots,
+						nonce: 91,
+						expiry: u64::MAX,
+						signer: Signer::Account,
+					},
+					base: funds,
+					quote: funds,
+				});
+			}
+		}
+	}
+	let orders = m.orders.values().map(|o| (o.account, o.id, o.nonce));
+	let stops = m.stops.values().map(|s| (s.account, s.id, s.nonce));
+	for (account, id, nonce) in orders.chain(stops) {
+		for target in [CancelTarget::Id(id), CancelTarget::Nonce(nonce)] {
+			let cancel = cancel_order(account, 0, target);
+			sent.push(Message::Cancel { cancel });
+		}
+	}
+	for account in [acct(1), acct(2), acct(3)] {
+		let cancel = cancel_all(account, None);
+		sent.push(Message::CancelAll { cancel });
+		for asset in [BASE, QUOTE] {
+			sent.push(Message::ReleaseFor {
+				withdraw_id: 1,
+				account,
+				asset,
+				need: u128::MAX,
+			});
+		}
+	}
+	let mut inputs: Vec<_> = sent.into_iter().map(|sent| message(seq, sent)).collect();
+	inputs.push(MatcherInput::RunTriggeredStop);
+	inputs.push(MatcherInput::MarketUpdated {
+		id: 0,
+		config: MarketConfig {
+			enabled: false,
+			..m.market(0).unwrap().config
+		},
+	});
+	inputs
+}
+
+/// Whatever is broken and whatever record finds it: either the record changed nothing, or no
+/// snapshot of what it left is read back. No money is missing in both.
+#[test]
+fn a_failed_record_changes_nothing_or_is_never_read_back() {
+	let mut h = funded();
+	h.place(limit(acct(1), Side::Sell, 52, 2, 1));
+	h.place(limit(acct(1), Side::Buy, 47, 2, 2));
+	h.place(limit(acct(2), Side::Sell, 53, 2, 1));
+	h.place(limit(acct(2), Side::Buy, 48, 2, 2));
+	let stops = [
+		stop(acct(1), Side::Buy, StopKind::Limit, 55, 55, 1, 3),
+		stop(acct(1), Side::Buy, StopKind::Market, 54, 0, 1, 4),
+		stop(acct(2), Side::Sell, StopKind::Limit, 46, 46, 1, 3),
+		// All that account 3 has open.
+		stop(acct(3), Side::Sell, StopKind::Limit, 45, 45, 1, 1),
+	];
+	let [_, second, third, _] = stops.map(|stop| placed(&mut h, stop));
+	queue(&mut h, second);
+	queue(&mut h, third);
+	let seq = h.seq + 1;
+	let (mut untouched, mut refused, mut read_back) = (0, 0, vec![]);
+	// With the highest fee the side that rests gets nothing.
+	for maker_fee_bps in [10, 10_000] {
+		let mut whole = h.matcher.clone();
+		whole.markets.get_mut(&0).unwrap().config.maker_fee_bps = maker_fee_bps;
+		for (what, before) in faults(&whole) {
+			for input in inputs(&whole, seq) {
+				let mut after = before.clone();
+				let what = format!("{what}, {input:?}");
+				let record = MatcherRecord {
+					seq,
+					timestamp: h.now,
+					input,
+				};
+				let Err(error) = after.apply(&record) else {
+					continue;
+				};
+				after.rows.assert_tidy();
+				after.pool.assert_nothing_free();
+				assert_eq!(after.legs, LegTally::default(), "{what}");
+				if !what.starts_with("lock") {
+					after.pool.assert_counted(&after.rows);
+				}
+				if after == before {
+					untouched += 1;
+					continue;
+				}
+				// Without the mark there is still a change: one that did nothing gets none.
+				let mut bare = after.clone();
+				bare.rows.change(&acct(0), |row| row.ids.remove(seq));
+				assert!(bare != before, "{what}");
+				refused += 1;
+				let bytes = encode_matcher_snapshot(&after);
+				let (cap, interval) = (FillCap::default(), FeeInterval::default());
+				let read = decode_matcher_snapshot(&bytes, seq - 1, cap, interval);
+				if read.is_ok() {
+					read_back.push(format!("{what}: {error}"));
+				}
+			}
+		}
+	}
+	assert!(read_back.is_empty(), "{read_back:#?}");
+	assert!(untouched > 0 && refused > 0, "{untouched}, {refused}");
 }

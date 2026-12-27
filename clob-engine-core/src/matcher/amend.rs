@@ -61,6 +61,7 @@ impl Step<'_> {
 			funds(config.base, base),
 			funds(config.quote, quote),
 		)?;
+		*self.changed |= base > 0 || quote > 0;
 		let available = Available {
 			base: self.pool.available(&amend.account, config.base)?,
 			quote: self.pool.available(&amend.account, config.quote)?,
@@ -93,6 +94,7 @@ impl Step<'_> {
 			} => {
 				self.pool
 					.unlock(&mut self.held, &order.account, asset, freed)?;
+				*self.changed = true;
 				let resting = self
 					.orders
 					.get_mut(&order.id)

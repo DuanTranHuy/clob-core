@@ -70,6 +70,7 @@ impl Matcher {
 		check_update(id, &market.config, config)?;
 		let was_enabled = market.config.enabled;
 		market.config = *config;
+		self.changed = true;
 		if was_enabled && !config.enabled {
 			return self.reject_stops_of(id, RejectReason::MarketDisabled);
 		}

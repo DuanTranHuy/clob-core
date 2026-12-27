@@ -133,7 +133,7 @@ pub struct Applied {
 ///
 /// A record that is refused leaves the state as it was, `last_seq` included. Only an error
 /// that shows a bug (`BookCorrupt`, or a balance that does not add up) can come after the
-/// state changed.
+/// state changed, and then no snapshot of that state is read back.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MatcherError {
 	/// The record's seq is not `last_seq + 1`.
@@ -246,6 +246,9 @@ pub struct Matcher {
 	stops_by_market: BTreeSet<(MarketId, OrderId)>,
 	/// Empty between records, also after one that failed.
 	legs: LegTally,
+	/// Whether the record being applied has changed anything yet, for an error after that. Not
+	/// state: false between records, also after one that failed.
+	changed: bool,
 	/// Configuration of the journal, not state: left out of the encoding (and of
 	/// `state_hash`). Whoever replays the records sets it with `with_fill_cap`.
 	fill_cap: FillCap,
@@ -293,6 +296,7 @@ impl Encode for Matcher {
 			triggered,
 			stops_by_market: _,
 			legs: _,
+			changed: _,
 			fill_cap: _,
 			fee_interval: _,
 		} = self;
@@ -340,6 +344,9 @@ impl Matcher {
 		}
 		self.run(record).or_else(|error| {
 			self.legs.clear();
+			if std::mem::take(&mut self.changed) {
+				self.spoil(record.seq);
+			}
 			self.pool.keep_free(&mut self.rows)?;
 			Err(error)
 		})
@@ -364,6 +371,7 @@ impl Matcher {
 		}
 		self.last_seq = record.seq;
 		self.last_timestamp = record.timestamp;
+		self.changed = false;
 		Ok(Applied { outputs, returns })
 	}
 

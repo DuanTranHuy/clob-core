@@ -4,7 +4,7 @@ use super::{
 	legs::LegTally, pool::Pool, queue::TriggeredQueue, rows::Held, EngineMode, FillCap, Market,
 	Matcher, MatcherError, Order, Stop,
 };
-use crate::{AccountId, Message, OrderId, Output, Side};
+use crate::{AccountId, Funds, Message, OrderId, Output, Side};
 use clob_primitives::{MarketId, Seq};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +23,8 @@ pub(super) struct Step<'a> {
 	pub(super) stops_by_market: &'a mut BTreeSet<(MarketId, OrderId)>,
 	pub(super) triggered: &'a mut TriggeredQueue,
 	pub(super) legs: &'a mut LegTally,
+	/// Set it with the first change of a record, before anything after that can fail.
+	pub(super) changed: &'a mut bool,
 }
 
 impl Matcher {
@@ -41,6 +43,7 @@ impl Matcher {
 			stops_by_market: &mut self.stops_by_market,
 			triggered: &mut self.triggered,
 			legs: &mut self.legs,
+			changed: &mut self.changed,
 		}
 	}
 }
@@ -67,7 +70,7 @@ impl Step<'_> {
 		match message {
 			Message::Place { order, funds } => {
 				self.check_nonce(order.account, order.nonce)?;
-				self.pool.attach(&order.account, *funds)?;
+				self.attach(&order.account, *funds)?;
 				self.legs.opened(order.account, order.market)?;
 				self.place_order(seq, order, *funds)
 			}
@@ -76,7 +79,7 @@ impl Step<'_> {
 			Message::CancelAll { cancel } => self.cancel_all(cancel),
 			Message::PlaceStop { stop, funds } => {
 				self.check_nonce(stop.account, stop.nonce)?;
-				self.pool.attach(&stop.account, *funds)?;
+				self.attach(&stop.account, *funds)?;
 				self.legs.opened(stop.account, stop.market)?;
 				self.place_stop(seq, stop)
 			}
@@ -87,6 +90,13 @@ impl Step<'_> {
 				..
 			} => self.release_for(account, *asset, *need),
 		}
+	}
+
+	/// Takes in the funds of an order or a stop.
+	fn attach(&mut self, account: &AccountId, funds: Funds) -> Result<(), MatcherError> {
+		self.pool.attach(account, funds)?;
+		*self.changed |= funds.amount > 0;
+		Ok(())
 	}
 
 	/// Refuses the nonce of an order or a stop that is still open. The nonce index has room for
