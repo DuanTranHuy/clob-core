@@ -14,9 +14,7 @@ impl Matcher {
 			return Err(MatcherError::NotFrozen);
 		}
 		self.orders.clear();
-		self.by_account.clear();
-		self.open_counts.clear();
-		self.by_nonce.clear();
+		self.rows.clear();
 		self.stops.clear();
 		self.stops_by_trigger.clear();
 		self.stops_by_market.clear();

@@ -10,6 +10,7 @@ mod corrupt;
 mod fees;
 mod fok;
 mod frozen;
+mod held;
 mod huge_tick;
 mod markets;
 mod messages;
@@ -25,8 +26,8 @@ mod stp;
 mod triggers;
 
 use super::{
-	balances::Balance, pool::Pool, Applied, FeeInterval, Matcher, MatcherError, MatcherInput,
-	MatcherRecord,
+	balances::Balance, pool::Pool, rows::Rows, Applied, FeeInterval, Matcher, MatcherError,
+	MatcherInput, MatcherRecord,
 };
 use crate::{
 	lock::{lock_of, order_funds, stop_lock, OrderFunds},
@@ -177,6 +178,13 @@ fn attached(matcher: &Matcher, input: &MatcherInput) -> Vec<Funds> {
 	}
 }
 
+/// The wallets, the pool, and every lock.
+type Money = (
+	BTreeMap<(AccountId, AssetKind), u128>,
+	Pool,
+	Vec<(AccountId, AssetKind, u128)>,
+);
+
 /// Drives a matcher with consecutive seqs and a clock that advances 1 ms per record, and
 /// plays the ledger: it keeps the free balances, debits what it attaches, and counts the open
 /// legs.
@@ -232,26 +240,30 @@ impl Harness {
 		};
 		let before = self.matcher.clone();
 		let applied = self.matcher.apply(&record).inspect_err(|_| {
+			self.matcher.rows.assert_tidy();
 			assert!(self.matcher == before, "an error changes nothing");
 		})?;
-		self.matcher.pool.assert_swept();
+		self.matcher.rows.assert_tidy();
+		self.matcher.pool.assert_swept(&self.matcher.rows);
 		self.matcher.assert_open_counts();
 		self.matcher.assert_stop_indexes();
 		assert_eq!(self.matcher.legs, Default::default());
 		// Each check walks the whole state, so a few tests with hundreds of orders go without.
-		if self.matcher.by_account.len() <= 32 {
+		if self.matcher.rows.ids().count() <= 32 {
 			assert_eq!(snapshot::restored(&self.matcher), self.matcher);
 		}
 		if let MatcherInput::Unfrozen { .. } = record.input {
 			// The ledger forgets its open legs in the same way.
 			self.legs.clear();
 			assert_eq!(self.matcher.pool, Pool::default());
+			assert_eq!(self.matcher.rows, Rows::default());
 		} else {
 			self.check_money(&before, &record, &applied.returns);
 		}
 		self.receive(&applied.returns);
 		assert_eq!(
-			self.legs, self.matcher.open_counts,
+			self.legs,
+			self.matcher.rows.open_counts(),
 			"the open legs are the resting orders and the stops"
 		);
 		self.seq += 1;
@@ -364,8 +376,9 @@ impl Harness {
 	}
 
 	/// All money and where it is, to compare before and after.
-	fn balances(&self) -> (BTreeMap<(AccountId, AssetKind), u128>, Pool) {
-		(self.wallet.clone(), self.matcher.pool.clone())
+	fn balances(&self) -> Money {
+		let locks = self.matcher.locks().collect();
+		(self.wallet.clone(), self.matcher.pool.clone(), locks)
 	}
 
 	/// All money there is of `asset`: in the wallets, locked, and accrued.

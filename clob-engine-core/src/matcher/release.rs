@@ -1,11 +1,11 @@
 //! `Message::ReleaseFor`: cancelling an account's orders and stops to free funds for a
 //! withdrawal.
 
-use super::{Matcher, MatcherError};
+use super::{step::Step, MatcherError};
 use crate::{lock::locked_asset, AccountId, CancelReason, OrderId, Output};
 use clob_primitives::AssetKind;
 
-impl Matcher {
+impl Step<'_> {
 	/// Cancels the orders and stops of `account` that lock `asset`, newest first, until they
 	/// freed `need` or none is left. Works in every mode, like a cancel.
 	pub(super) fn release_for(
@@ -32,13 +32,9 @@ impl Matcher {
 		asset: AssetKind,
 	) -> Result<Vec<OrderId>, MatcherError> {
 		let mut ids = Vec::new();
-		for (_, id) in self
-			.by_account
-			.range((*account, OrderId::MIN)..=(*account, OrderId::MAX))
-			.rev()
-		{
-			if self.asset_locked_by(*id)? == asset {
-				ids.push(*id);
+		for id in self.open_ids(account).into_iter().rev() {
+			if self.asset_locked_by(id)? == asset {
+				ids.push(id);
 			}
 		}
 		Ok(ids)

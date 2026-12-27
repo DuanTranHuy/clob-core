@@ -1,9 +1,9 @@
 //! Per-account, per-asset balances inside the matcher: what backs open orders and stops.
 
-use super::rows::Rows;
+use super::rows::Row;
 use crate::AccountId;
 use clob_primitives::AssetKind;
-use scale_codec::{Decode, Encode, Output};
+use scale_codec::{Decode, Encode};
 use std::collections::BTreeMap;
 
 /// One account's balance of one asset, in the asset's smallest units.
@@ -36,103 +36,51 @@ pub enum BalanceError {
 	Overflow,
 }
 
-/// What [`Balances`] encode to: every balance that is not zero, by `(account, asset)`.
+/// How the balances of all accounts are stored: every balance that is not zero, by `(account, asset)`.
 pub(super) type StoredBalances = BTreeMap<(AccountId, AssetKind), Balance>;
 
-/// All balances, by account and asset. Zero balances are not stored, so equal balances always
-/// encode (and hash) the same.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Balances {
-	rows: Rows,
-}
-
-/// The bytes of [`StoredBalances`].
-impl Encode for Balances {
-	fn size_hint(&self) -> usize {
-		self.rows.balances_size_hint()
-	}
-
-	fn encode_to<O: Output + ?Sized>(&self, dest: &mut O) {
-		self.rows.encode_balances(dest);
-	}
-}
-
-impl Balances {
-	/// Takes over balances that were stored. The caller has checked that none is zero.
-	pub(super) fn from_stored(stored: StoredBalances) -> Balances {
-		let mut rows = Rows::default();
-		for ((account, asset), balance) in stored {
-			rows.change(&account, |row| row.balances.set(asset, balance));
-		}
-		Balances { rows }
-	}
-
-	/// What `account` has locked in `asset`.
-	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
-		self.rows
-			.get(account)
-			.and_then(|row| row.balances.get(asset))
-			.map_or(0, |balance| balance.locked)
-	}
-
-	/// Every non-zero balance, sorted by `(account, asset)`.
-	pub(super) fn iter(&self) -> impl Iterator<Item = ((AccountId, AssetKind), Balance)> + '_ {
-		self.rows.iter().flat_map(|(account, row)| {
-			let balances = row.balances.iter();
-			balances.map(|(asset, balance)| ((*account, asset), *balance))
-		})
+impl Row {
+	/// What the account has locked in `asset`.
+	pub(super) fn locked(&self, asset: AssetKind) -> u128 {
+		self.balances.get(asset).map_or(0, |balance| balance.locked)
 	}
 
 	/// Adds `amount` to `locked`. On an error nothing changes.
-	pub(super) fn lock(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
-		self.add(account, asset, amount, |balance| &mut balance.locked)
+	pub(super) fn lock(&mut self, asset: AssetKind, amount: u128) -> Result<(), BalanceError> {
+		self.add(asset, amount, |balance| &mut balance.locked)
 	}
 
 	/// Removes `amount` from `locked`. On an error nothing changes.
-	pub(super) fn release(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
+	pub(super) fn release(&mut self, asset: AssetKind, amount: u128) -> Result<(), BalanceError> {
 		if amount == 0 {
 			return Ok(());
 		}
-		self.rows.change(account, |row| {
-			let balance = row
-				.balances
-				.get_mut(asset)
-				.ok_or(BalanceError::InsufficientLocked)?;
-			balance.locked = balance
-				.locked
-				.checked_sub(amount)
-				.ok_or(BalanceError::InsufficientLocked)?;
-			if balance.is_zero() {
-				row.balances.remove(asset);
-			}
-			Ok(())
-		})
+		let balance = self
+			.balances
+			.get_mut(asset)
+			.ok_or(BalanceError::InsufficientLocked)?;
+		balance.locked = balance
+			.locked
+			.checked_sub(amount)
+			.ok_or(BalanceError::InsufficientLocked)?;
+		if balance.is_zero() {
+			self.balances.remove(asset);
+		}
+		Ok(())
 	}
 
 	/// Adds `amount` to `available`. On an error nothing changes.
 	pub(super) fn keep_available(
 		&mut self,
-		account: &AccountId,
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), BalanceError> {
-		self.add(account, asset, amount, |balance| &mut balance.available)
+		self.add(asset, amount, |balance| &mut balance.available)
 	}
 
 	/// Adds `amount` to one `part` of a balance. On an error nothing changes.
 	fn add(
 		&mut self,
-		account: &AccountId,
 		asset: AssetKind,
 		amount: u128,
 		part: impl Fn(&mut Balance) -> &mut u128,
@@ -140,28 +88,15 @@ impl Balances {
 		if amount == 0 {
 			return Ok(());
 		}
-		self.rows.change(account, |row| {
-			if let Some(balance) = row.balances.get_mut(asset) {
-				let part = part(balance);
-				*part = part.checked_add(amount).ok_or(BalanceError::Overflow)?;
-			} else {
-				let mut balance = Balance::default();
-				*part(&mut balance) = amount;
-				row.balances.set(asset, balance);
-			}
-			Ok(())
-		})
-	}
-
-	#[cfg(test)]
-	pub(super) fn rows(&self) -> &Rows {
-		&self.rows
-	}
-
-	/// Panics if an empty row or a zero is stored.
-	#[cfg(test)]
-	pub(super) fn assert_tidy(&self) {
-		self.rows.assert_tidy();
+		if let Some(balance) = self.balances.get_mut(asset) {
+			let part = part(balance);
+			*part = part.checked_add(amount).ok_or(BalanceError::Overflow)?;
+		} else {
+			let mut balance = Balance::default();
+			*part(&mut balance) = amount;
+			self.balances.set(asset, balance);
+		}
+		Ok(())
 	}
 }
 
@@ -170,48 +105,46 @@ mod tests {
 	use super::*;
 	use AssetKind::*;
 
-	fn acct(n: u8) -> AccountId {
-		AccountId([n; 20])
-	}
-
 	#[test]
-	fn locks_add_up_per_account_and_asset() {
-		let mut b = Balances::default();
-		b.lock(&acct(1), Native, 60).unwrap();
-		b.lock(&acct(1), Native, 40).unwrap();
-		b.lock(&acct(1), Asset(7), 5).unwrap();
-		b.release(&acct(1), Native, 30).unwrap();
-		assert_eq!(b.locked(&acct(1), Native), 70);
-		assert_eq!(b.locked(&acct(1), Asset(7)), 5);
-		assert_eq!(b.locked(&acct(2), Native), 0);
+	fn locks_add_up_per_asset() {
+		let mut row = Row::default();
+		row.lock(Native, 60).unwrap();
+		row.lock(Native, 40).unwrap();
+		row.lock(Asset(7), 5).unwrap();
+		row.release(Native, 30).unwrap();
+		assert_eq!(row.locked(Native), 70);
+		assert_eq!(row.locked(Asset(7)), 5);
+		assert_eq!(row.locked(Asset(8)), 0);
 	}
 
 	#[test]
 	fn an_error_changes_nothing() {
-		let mut b = Balances::default();
-		b.lock(&acct(1), Native, 10).unwrap();
-		let before = b.clone();
-		for (account, amount) in [(1, 11), (2, 1)] {
+		let mut row = Row::default();
+		row.lock(Native, 10).unwrap();
+		row.keep_available(Asset(7), 6).unwrap();
+		let before = row.clone();
+		for (asset, amount) in [(Native, 11), (Asset(7), 1), (Asset(8), 1)] {
 			assert_eq!(
-				b.release(&acct(account), Native, amount),
+				row.release(asset, amount),
 				Err(BalanceError::InsufficientLocked)
 			);
 		}
+		assert_eq!(row.lock(Native, u128::MAX), Err(BalanceError::Overflow));
 		assert_eq!(
-			b.lock(&acct(1), Native, u128::MAX),
+			row.keep_available(Asset(7), u128::MAX),
 			Err(BalanceError::Overflow)
 		);
-		assert_eq!(b, before);
+		assert_eq!(row, before);
 	}
 
 	#[test]
 	fn zero_balances_are_not_stored() {
-		let mut b = Balances::default();
-		b.lock(&acct(1), Asset(7), 5).unwrap();
-		b.release(&acct(1), Asset(7), 5).unwrap();
-		b.lock(&acct(2), Native, 0).unwrap();
-		b.release(&acct(2), Native, 0).unwrap();
-		assert_eq!(b, Balances::default());
-		assert_eq!(b.iter().count(), 0);
+		let mut row = Row::default();
+		row.lock(Asset(7), 5).unwrap();
+		row.release(Asset(7), 5).unwrap();
+		row.lock(Native, 0).unwrap();
+		row.release(Native, 0).unwrap();
+		row.keep_available(Native, 0).unwrap();
+		assert_eq!(row, Row::default());
 	}
 }

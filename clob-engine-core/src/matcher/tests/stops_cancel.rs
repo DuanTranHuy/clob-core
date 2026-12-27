@@ -67,7 +67,7 @@ fn cancel_stop_by_id_and_by_nonce_releases_lock() {
 	assert_eq!(h.free(acct(1), BASE), 100_000);
 	assert_eq!(h.matcher.open_stops().count(), 0);
 	assert!(h.matcher.stops_by_trigger.is_empty());
-	assert!(h.matcher.by_account.is_empty() && h.matcher.by_nonce.is_empty());
+	assert_eq!(h.matcher.rows, Rows::default());
 	// Gone: a second cancel finds nothing.
 	assert!(matches!(
 		h.cancel(by_nonce).outputs.as_slice(),

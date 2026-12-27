@@ -3,9 +3,9 @@
 
 use super::{
 	legs::LegTally,
-	open_counts::OpenCounts,
 	pool::{Pool, StoredPool},
 	queue::TriggeredQueue,
+	rows::{Rows, StoredIds, StoredNonces},
 	EngineMode, Market, Matcher, Order, Stop,
 };
 use crate::{
@@ -71,8 +71,8 @@ struct Stored {
 	markets: BTreeMap<MarketId, Market>,
 	pool: StoredPool,
 	orders: BTreeMap<OrderId, Order>,
-	by_account: BTreeSet<(AccountId, OrderId)>,
-	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	by_account: StoredIds,
+	by_nonce: StoredNonces,
 	applied: BTreeMap<GroupId, Seq>,
 	stops: BTreeMap<OrderId, Stop>,
 	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
@@ -83,22 +83,21 @@ impl Matcher {
 	/// Builds the fields that the encoding leaves out and refuses a state no record could have
 	/// left. The fill cap and the fee interval are the defaults; set them before the next record.
 	fn from_stored(stored: Stored) -> Result<Matcher, &'static str> {
+		let (pool, balances) = Pool::from_stored(stored.pool)?;
 		let mut matcher = Matcher {
 			last_seq: stored.last_seq,
 			last_timestamp: stored.last_timestamp,
 			mode: stored.mode,
 			fee_account: stored.fee_account,
 			markets: stored.markets,
-			pool: Pool::from_stored(stored.pool)?,
+			rows: Rows::from_stored(balances, stored.by_account, stored.by_nonce),
+			pool,
 			orders: stored.orders,
-			by_account: stored.by_account,
-			by_nonce: stored.by_nonce,
 			applied: stored.applied,
 			stops: stored.stops,
 			stops_by_trigger: stored.stops_by_trigger,
 			triggered: TriggeredQueue::from_stored(stored.triggered)?,
 			stops_by_market: BTreeSet::new(),
-			open_counts: OpenCounts::new(),
 			legs: LegTally::default(),
 			fill_cap: FillCap::default(),
 			fee_interval: FeeInterval::default(),
@@ -106,9 +105,9 @@ impl Matcher {
 		matcher.check_state()?;
 		let orders = matcher.orders.values().map(|o| (o.account, o.market));
 		let stops = matcher.stops.values().map(|s| (s.account, s.market));
-		for key in orders.chain(stops) {
-			let count = matcher.open_counts.entry(key).or_insert(0);
-			*count = count.checked_add(1).ok_or("the open orders overflow")?;
+		for (account, market) in orders.chain(stops) {
+			let counted = matcher.rows.change(&account, |row| row.take_slot(market));
+			counted.ok_or("the open orders overflow")?;
 		}
 		let stops = matcher.stops.values().map(|stop| (stop.market, stop.id));
 		matcher.stops_by_market = stops.collect();
@@ -127,8 +126,8 @@ impl Decode for Matcher {
 #[derive(Default)]
 struct Implied {
 	books: BTreeMap<MarketId, Book>,
-	by_account: BTreeSet<(AccountId, OrderId)>,
-	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
+	by_account: StoredIds,
+	by_nonce: StoredNonces,
 	stops_by_trigger: BTreeMap<(MarketId, Side, u64, OrderId), ()>,
 	locks: BTreeMap<(AccountId, AssetKind), u128>,
 }
@@ -176,7 +175,9 @@ impl Matcher {
 		{
 			return Err("the books do not hold exactly the orders");
 		}
-		if self.by_account != implied.by_account || self.by_nonce != implied.by_nonce {
+		let listed = self.rows.ids().eq(implied.by_account.iter().copied());
+		let by_nonce = implied.by_nonce.iter().map(|(key, id)| (*key, *id));
+		if !listed || !self.rows.nonces().eq(by_nonce) {
 			return Err("an index does not list exactly the orders and stops");
 		}
 		if self.stops_by_trigger != implied.stops_by_trigger {
@@ -186,7 +187,7 @@ impl Matcher {
 			.locks
 			.iter()
 			.map(|((account, asset), amount)| (*account, *asset, *amount));
-		if !self.pool.locks().eq(locks) {
+		if !self.rows.locks().eq(locks) {
 			return Err("the locked funds are not what the orders and stops lock");
 		}
 		Ok(())

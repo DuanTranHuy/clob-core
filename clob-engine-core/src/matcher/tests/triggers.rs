@@ -449,6 +449,7 @@ fn run_triggered_on_empty_is_noop() {
 	assert_eq!(run(&mut h), vec![]);
 	assert_eq!(h.matcher.stops, before.stops);
 	assert_eq!(h.matcher.pool, before.pool);
+	assert_eq!(h.matcher.rows, before.rows);
 	assert_eq!(h.matcher.last_seq(), before.last_seq() + 1);
 }
 

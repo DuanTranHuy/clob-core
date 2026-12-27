@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::{
-	matcher::{balances::Balances, rows::Rows},
-	BalanceError,
+	matcher::rows::{Row, StoredIds, StoredNonces},
+	BalanceError, Order,
 };
 use proptest::prelude::*;
 use scale_codec::{Decode, Encode};
@@ -30,19 +30,21 @@ fn put(rows: &mut Rows, model: &mut Model, key: (AccountId, AssetKind), balance:
 	rows.assert_tidy();
 }
 
-fn encoded(rows: &Rows) -> Vec<u8> {
+fn encoded(rows: &Rows, part: fn(&Rows, &mut Vec<u8>)) -> Vec<u8> {
 	let mut bytes = Vec::new();
-	rows.encode_balances(&mut bytes);
+	part(rows, &mut bytes);
 	bytes
 }
 
 /// The rows encode as the model does, and what they encode to gives the same rows back.
 fn assert_encodes_as(rows: &Rows, model: &Model) {
-	let bytes = encoded(rows);
+	let bytes = encoded(rows, Rows::encode_balances);
 	assert_eq!(bytes, model.encode());
-	assert_eq!(rows.balances_size_hint(), model.size_hint());
+	let model = (model, StoredIds::new(), StoredNonces::new());
+	assert_eq!(rows.size_hint(), model.size_hint());
 	let stored = Model::decode(&mut &bytes[..]).unwrap();
-	assert_eq!(Balances::from_stored(stored).rows(), rows);
+	let read = Rows::from_stored(stored, StoredIds::new(), StoredNonces::new());
+	assert_eq!(read, *rows);
 }
 
 #[test]
@@ -64,48 +66,106 @@ fn a_change_that_does_nothing_stores_no_row() {
 	assert_eq!(rows, Rows::default());
 }
 
-#[test]
-fn an_error_in_a_change_leaves_the_row_as_it_was() {
-	let mut balances = Balances::default();
-	balances.lock(&acct(1), BASE, 5).unwrap();
-	balances.keep_available(&acct(1), QUOTE, 6).unwrap();
-	let before = balances.clone();
-	for (account, asset, amount) in [(1, BASE, 6), (1, QUOTE, 1), (2, BASE, 1)] {
-		assert_eq!(
-			balances.release(&acct(account), asset, amount),
-			Err(BalanceError::InsufficientLocked)
-		);
-	}
-	assert_eq!(
-		balances.lock(&acct(1), BASE, u128::MAX),
-		Err(BalanceError::Overflow)
-	);
-	assert_eq!(
-		balances.keep_available(&acct(1), QUOTE, u128::MAX),
-		Err(BalanceError::Overflow)
-	);
-	assert_eq!(balances, before);
-	balances.assert_tidy();
+/// How many entries to test with: the length prefix is one byte below 64, two below 16,384, and
+/// four after that.
+const COUNTS: [(u32, u32); 6] = [(0, 0), (1, 1), (1, 3), (21, 3), (64, 1), (5_500, 3)];
+
+/// Account `n`, in the order of `n`.
+fn nth(n: u32) -> AccountId {
+	let mut account = acct(9);
+	account.0[..4].copy_from_slice(&n.to_be_bytes());
+	account
 }
 
-/// The length prefix is one byte below 64 balances, two below 16,384, and four after that.
 #[test]
 fn balances_encode_as_one_map() {
-	for (accounts, assets) in [(0, 0), (1, 1), (1, 3), (21, 3), (64, 1), (5_500, 3)] {
+	for (accounts, assets) in COUNTS {
 		let (mut rows, mut model) = (Rows::default(), Model::new());
 		// The later accounts come first.
-		for n in (0u32..accounts).rev() {
-			let mut account = acct(9);
-			account.0[..4].copy_from_slice(&n.to_be_bytes());
-			for asset in 0..assets {
-				let (key, balance) = ((account, AssetKind::Asset(asset)), locked(7));
-				rows.change(&account, |row| row.balances.set(key.1, balance));
-				model.insert(key, balance);
+		for account in (0..accounts).rev().map(nth) {
+			for asset in (0..assets).map(AssetKind::Asset) {
+				rows.change(&account, |row| row.balances.set(asset, locked(7)));
+				model.insert((account, asset), locked(7));
 			}
 		}
 		rows.assert_tidy();
 		assert_encodes_as(&rows, &model);
 	}
+}
+
+/// The last count is of one account with more than a list holds.
+#[test]
+fn ids_and_nonces_encode_as_one_set_and_one_map() {
+	for (accounts, orders) in COUNTS.into_iter().chain([(2, 300)]) {
+		let mut rows = Rows::default();
+		let (mut ids, mut nonces) = (StoredIds::new(), StoredNonces::new());
+		for account in (0..accounts).rev().map(nth) {
+			for n in 0..u64::from(orders) {
+				// The later the id, the earlier the nonce.
+				let (id, nonce) = (n + 1, 1_000 - n);
+				rows.change(&account, |row| row.open(0, id, nonce)).unwrap();
+				ids.insert((account, id));
+				nonces.insert((account, nonce), id);
+			}
+		}
+		rows.assert_tidy();
+		assert_eq!(encoded(&rows, Rows::encode_ids), ids.encode());
+		assert_eq!(encoded(&rows, Rows::encode_nonces), nonces.encode());
+		let model = (Model::new(), &ids, &nonces);
+		assert_eq!(rows.size_hint(), model.size_hint());
+		let mut stored = Rows::from_stored(Model::new(), ids, nonces);
+		for account in (0..accounts).map(nth) {
+			for _ in 0..orders {
+				stored.change(&account, |row| row.take_slot(0)).unwrap();
+			}
+		}
+		assert_eq!(stored, rows);
+	}
+}
+
+#[test]
+fn a_closed_order_leaves_nothing_behind() {
+	let mut row = Row::default();
+	row.open(0, 5, 50).unwrap();
+	row.open(1, 6, 60).unwrap();
+	let before = row.clone();
+	let corrupt = |id| Err(MatcherError::BookCorrupt(id));
+	assert_eq!(row.open(1, 5, 70), corrupt(5), "the id is open");
+	for (market, id, nonce) in [(0, 7, 50), (0, 5, 60), (0, 5, 70), (2, 5, 50)] {
+		assert_eq!(row.close(market, id, nonce), corrupt(id));
+	}
+	assert_eq!(row, before);
+	row.close(0, 5, 50).unwrap();
+	assert_eq!((row.open_count(0), row.open_count(1)), (0, 1));
+	row.close(1, 6, 60).unwrap();
+	assert_eq!(row, Row::default());
+}
+
+/// When the lock falls short and the indexes are wrong too, the lock is what the error names.
+#[test]
+fn a_fill_names_the_lock_first() {
+	let mut row = Row::default();
+	row.lock(BASE, 5).unwrap();
+	let order = Order {
+		id: 5,
+		account: acct(1),
+		market: 0,
+		side: Side::Sell,
+		price_ticks: 1,
+		remaining_lots: 1,
+		nonce: 50,
+		priority: 5,
+		tif: TimeInForce::Gtc,
+	};
+	let before = row.clone();
+	let short = Err(MatcherError::Balance(BalanceError::InsufficientLocked));
+	assert_eq!(row.pay_fill(&order, BASE, 6, true), short);
+	let corrupt = Err(MatcherError::BookCorrupt(5));
+	assert_eq!(row.pay_fill(&order, BASE, 5, true), corrupt);
+	assert_eq!(row, before);
+	// A part of it does not touch the indexes.
+	row.pay_fill(&order, BASE, 5, false).unwrap();
+	assert_eq!(row, Row::default());
 }
 
 /// A zero in the bytes is refused, never dropped: no matcher writes one.

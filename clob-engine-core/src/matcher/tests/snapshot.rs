@@ -9,7 +9,7 @@ use super::{
 use crate::{
 	frame,
 	matcher::{
-		decode_matcher_snapshot, encode_matcher_snapshot, pool::StoredPool,
+		decode_matcher_snapshot, encode_matcher_snapshot, pool::StoredPool, rows::Held,
 		MATCHER_SNAPSHOT_VERSION,
 	},
 	FillCap, OrderId, StopKind, MATCHER_SNAPSHOT_MAGIC,
@@ -55,8 +55,8 @@ fn a_snapshot_rebuilds_every_derived_index() {
 	// None of the four is in the bytes, and none is empty here, so an equal one was rebuilt.
 	assert_eq!(restored.stops_by_market.len(), 2);
 	assert_eq!(restored.stops_by_market, h.matcher.stops_by_market);
-	assert_eq!(restored.open_counts.len(), 3);
-	assert_eq!(restored.open_counts, h.matcher.open_counts);
+	assert_eq!(restored.rows.open_counts().len(), 3);
+	assert_eq!(restored.rows.open_counts(), h.matcher.rows.open_counts());
 	assert_eq!(restored.pool.totals().len(), 2);
 	assert_eq!(restored.pool.totals(), h.matcher.pool.totals());
 	assert_eq!(restored, h.matcher);
@@ -80,9 +80,11 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 			..m.stops.remove(&from).unwrap()
 		};
 		m.stops.insert(to, stop);
-		m.by_account.remove(&(stop.account, from));
-		m.by_account.insert((stop.account, to));
-		m.by_nonce.insert((stop.account, stop.nonce), to);
+		m.rows.change(&stop.account, |row| {
+			row.ids.remove(from);
+			row.ids.set(to, ());
+			row.nonces.set(stop.nonce, to);
+		});
 		assert!(m.triggered.remove(from));
 		m.triggered.push_back(to);
 	}
@@ -98,7 +100,7 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 			|m, [bid, .., queued]| {
 				let owner = m.stops[&queued].account;
 				let maker = order(m, bid).account;
-				m.by_account.remove(&(maker, bid));
+				m.rows.change(&maker, |row| row.ids.remove(bid));
 				order(m, bid).account = owner;
 				order(m, bid).nonce = 9;
 				rename_queued(m, queued, bid);
@@ -249,19 +251,29 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 		(
 			"by account",
 			"an index does not list exactly the orders and stops",
-			|m, _| m.by_account.clear(),
+			|m, _| {
+				for n in 1..=3 {
+					m.rows.change(&acct(n), |row| row.ids = Default::default());
+				}
+			},
 		),
 		(
 			"by nonce",
 			"an index does not list exactly the orders and stops",
 			|m, [bid, ..]| {
-				m.by_nonce.insert((acct(9), 9), bid);
+				m.rows.change(&acct(9), |row| row.nonces.set(9, bid));
 			},
 		),
 		(
 			"pool",
 			"the locked funds are not what the orders and stops lock",
-			|m, _| m.pool = Pool::default(),
+			|m, _| {
+				for n in 1..=3 {
+					m.rows
+						.change(&acct(n), |row| row.balances = Default::default());
+				}
+				m.pool = Pool::default();
+			},
 		),
 	];
 	let (h, ids) = busy();
@@ -282,21 +294,33 @@ fn a_snapshot_of_an_impossible_pool_is_refused() {
 		asset: QUOTE,
 		amount,
 	};
-	let mut free = Pool::default();
+	let stored = |pool: &Pool, rows: &Rows| {
+		let mut bytes = Vec::new();
+		rows.encode_balances(&mut bytes);
+		pool.accruals().encode_to(&mut bytes);
+		StoredPool::decode(&mut &bytes[..]).unwrap()
+	};
+	let read = |pool: &Pool, rows: &Rows| Pool::from_stored(stored(pool, rows));
+	let (mut free, mut rows) = (Pool::default(), Rows::default());
 	free.attach(&acct(1), native(5)).unwrap();
-	free.keep_free().unwrap();
-	let stored = |pool: &Pool| StoredPool::decode(&mut &pool.encode()[..]).unwrap();
-	let read = |pool: &Pool| Pool::from_stored(stored(pool));
-	assert!(read(&free).is_err());
+	free.keep_free(&mut rows).unwrap();
+	assert!(read(&free, &rows).is_err());
 
 	let mut full = Pool::default();
 	full.attach(&acct(1), native(u128::MAX)).unwrap();
-	full.lock(&acct(1), QUOTE, u128::MAX).unwrap();
-	assert_eq!(read(&full).unwrap().totals(), full.totals());
+	let mut rows = Rows::default();
+	full.lock(
+		&mut Held::new(&mut rows, acct(1)),
+		&acct(1),
+		QUOTE,
+		u128::MAX,
+	)
+	.unwrap();
+	assert_eq!(read(&full, &rows).unwrap().0.totals(), full.totals());
 	full.accrue(&FEES, BASE, 1).unwrap();
-	assert!(read(&full).is_ok());
+	assert!(read(&full, &rows).is_ok());
 	full.accrue(&FEES, QUOTE, 1).unwrap();
-	assert!(read(&full).is_err());
+	assert!(read(&full, &rows).is_err());
 
 	let zero = BTreeMap::from([((FEES, QUOTE), 0u128)]);
 	assert!(Pool::from_stored((Default::default(), zero)).is_err());
@@ -309,7 +333,7 @@ fn a_snapshot_names_what_is_wrong_with_a_part() {
 	let seq = h.matcher.last_seq;
 	let mut broken = h.matcher.clone();
 	broken.pool.attach(&acct(1), quote(5)).unwrap();
-	broken.pool.keep_free().unwrap();
+	broken.pool.keep_free(&mut broken.rows).unwrap();
 	assert_eq!(
 		decode(&encode_matcher_snapshot(&broken), seq),
 		Err("the pool holds funds that nothing locks")

@@ -1,6 +1,6 @@
 //! `Message::Place`: checks, matching with price-time priority, and resting the rest.
 
-use super::{Matcher, MatcherError};
+use super::{step::Step, MatcherError};
 use crate::{
 	base_units, crosses, fee,
 	lock::{lock_of, order_funds, order_is_well_formed, OrderFunds},
@@ -109,7 +109,7 @@ pub(super) fn crosses_book(book: &Book, side: Side, price_ticks: u64) -> bool {
 		.is_some_and(|(best, _)| crosses(side, price_ticks, best))
 }
 
-impl Matcher {
+impl Step<'_> {
 	/// Places `order` as order `id`, paid by `funds`, which the pool already holds as
 	/// available. What the order does not lock or spend stays available for the sweep.
 	pub(super) fn place_order(
@@ -161,8 +161,11 @@ impl Matcher {
 		// Only an order that can rest takes a slot; IOC, FOK and market orders never do.
 		let can_rest = order.kind == OrderKind::Limit
 			&& matches!(order.tif, TimeInForce::Gtc | TimeInForce::PostOnly);
-		if can_rest && self.open_order_count(&order.account, order.market) >= config.max_open_orders
-		{
+		let open = || {
+			self.held
+				.read(&order.account, |row| row.open_count(order.market))
+		};
+		if can_rest && open() >= config.max_open_orders {
 			return Err(RejectReason::TooManyOpenOrders);
 		}
 		let band = config.band_bounds(market.reference_price_ticks);
@@ -257,7 +260,8 @@ impl Matcher {
 			Funding::Locked { asset, amount } => (asset, amount),
 			Funding::Budget { amount } => (accepted.config.quote, amount),
 		};
-		self.pool.lock(&order.account, asset, amount)?;
+		self.pool
+			.lock(&mut self.held, &order.account, asset, amount)?;
 		let taker = Taker {
 			id,
 			account: order.account,
@@ -349,7 +353,8 @@ impl Matcher {
 			fills += 1;
 		}
 		if let Funding::Budget { .. } = accepted.funding {
-			self.pool.unlock(&taker.account, config.quote, budget)?;
+			self.pool
+				.unlock(&mut self.held, &taker.account, config.quote, budget)?;
 		}
 		if remaining == 0 {
 			return Ok(());
@@ -375,7 +380,8 @@ impl Matcher {
 		if let Funding::Locked { .. } = accepted.funding {
 			let (asset, amount) = lock_of(config, taker.side, taker.price_ticks, remaining)
 				.ok_or(MatcherError::Overflow)?;
-			self.pool.unlock(&taker.account, asset, amount)?;
+			self.pool
+				.unlock(&mut self.held, &taker.account, asset, amount)?;
 		}
 		out.push(Output::OrderCancelled {
 			order_id: taker.id,
@@ -433,56 +439,54 @@ impl Matcher {
 			fee_account: accepted.fee_account,
 		};
 
-		// Pay: the seller's base and the buyer's quote leave locked funds. A limit buy taker
-		// gets back what it locked above the maker's price; a market buy gets its unspent
-		// budget back after its last fill.
-		match (order.side, accepted.funding) {
-			(Side::Buy, Funding::Budget { .. }) => {
-				self.pool
-					.spend_locked(&order.account, config.quote, quote_amount)?;
-			}
-			(Side::Buy, Funding::Locked { .. }) => {
-				self.pool
-					.spend_locked(&order.account, config.quote, quote_amount)?;
-				let at_limit =
-					quote_units(config, order.price_ticks, lots).ok_or(MatcherError::Overflow)?;
-				let refund = at_limit
-					.checked_sub(quote_amount)
-					.ok_or(MatcherError::Overflow)?;
-				self.pool.unlock(&order.account, config.quote, refund)?;
-			}
-			(Side::Sell, _) => {
-				self.pool
-					.spend_locked(&order.account, config.base, base_amount)?;
-			}
-		}
-		match order.side {
-			Side::Buy => self
-				.pool
-				.spend_locked(&maker.account, config.base, base_amount)?,
-			Side::Sell => self
-				.pool
-				.spend_locked(&maker.account, config.quote, quote_amount)?,
-		}
-
-		// Receive, net of fees; the fees wait for the fee account.
 		let buyer_gets = base_amount
 			.checked_sub(fill.buyer_fee())
 			.ok_or(MatcherError::Overflow)?;
 		let seller_gets = quote_amount
 			.checked_sub(fill.seller_fee())
 			.ok_or(MatcherError::Overflow)?;
-		self.pool.credit(&fill.buyer(), config.base, buyer_gets)?;
-		self.pool
-			.credit(&fill.seller(), config.quote, seller_gets)?;
-		self.pool
-			.accrue(&fill.fee_account, config.base, fill.buyer_fee())?;
-		self.pool
-			.accrue(&fill.fee_account, config.quote, fill.seller_fee())?;
+		let base = (config.base, base_amount, buyer_gets, fill.buyer_fee());
+		let quote = (config.quote, quote_amount, seller_gets, fill.seller_fee());
+		let (from_taker, from_maker) = match order.side {
+			Side::Buy => (quote, base),
+			Side::Sell => (base, quote),
+		};
 
-		let left = maker.remaining_lots - lots;
+		// Each side pays out of its locked funds, and what it pays goes on, net of the fee, before
+		// the other side pays: an error between the two loses no money. The fees wait for the fee
+		// account.
+		let (asset, amount, net, fee) = from_taker;
+		self.held
+			.change(&order.account, |row| row.release(asset, amount))?;
+		self.pool.credit(&maker.account, asset, net)?;
+		self.pool.accrue(&fill.fee_account, asset, fee)?;
+		// A limit buy taker gets back what it locked above the maker's price; a market buy gets its
+		// unspent budget back after its last fill.
+		if let (Side::Buy, Funding::Locked { .. }) = (order.side, accepted.funding) {
+			let at_limit =
+				quote_units(config, order.price_ticks, lots).ok_or(MatcherError::Overflow)?;
+			let refund = at_limit
+				.checked_sub(quote_amount)
+				.ok_or(MatcherError::Overflow)?;
+			self.pool
+				.unlock(&mut self.held, &order.account, asset, refund)?;
+		}
+
+		let left = maker
+			.remaining_lots
+			.checked_sub(lots)
+			.ok_or(MatcherError::Overflow)?;
+		let (asset, amount, net, fee) = from_maker;
+		self.held.change(&maker.account, |row| {
+			row.pay_fill(maker, asset, amount, left == 0)
+		})?;
+		self.pool.credit(&order.account, asset, net)?;
+		self.pool.accrue(&fill.fee_account, asset, fee)?;
+
 		if left == 0 {
-			self.remove_order(maker.id)?;
+			// Its account no longer lists it.
+			self.legs.unindexed(maker.account, maker.market)?;
+			self.take_off_book(maker.id)?;
 		} else {
 			self.orders
 				.get_mut(&maker.id)

@@ -1,31 +1,31 @@
 //! The money of the matcher: what open orders lock, and the fees that wait to be paid.
 
-use super::balances::{Balances, StoredBalances};
+use super::{
+	balances::StoredBalances,
+	rows::{Held, Rows},
+};
 use crate::{AccountId, BalanceError, Funds, Return};
 use clob_primitives::AssetKind;
-use scale_codec::Encode;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-/// The fields of a [`Pool`] that are stored, as they are encoded and not checked.
+/// How the money is stored, not checked: the balances of the accounts, and the accrued fees.
 pub(super) type StoredPool = (StoredBalances, BTreeMap<(AccountId, AssetKind), u128>);
 
 /// Money comes in with [`Pool::attach`] and goes out with [`Pool::sweep`]; everything between
 /// the two only moves it. Between records nothing is `available`: it is locked or accrued. Only a
-/// record that failed halfway leaves some, see [`Pool::keep_free`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+/// record that failed halfway leaves some, see [`Pool::keep_free`]. What is locked is in the
+/// [`Rows`] of the accounts; the pool has the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Pool {
-	balances: Balances,
 	/// Fees by `(fee account, asset)`. Zero accruals are not stored.
 	accrued: BTreeMap<(AccountId, AssetKind), u128>,
 	/// Everything the pool holds of each asset: available, locked, and accrued. No part can
 	/// overflow while the whole fits, so [`Pool::attach`] checks this one sum and nothing can
 	/// overflow in the middle of a match. Derived, so it is left out of the encoding.
-	#[codec(skip)]
 	totals: BTreeMap<AssetKind, u128>,
 	/// What is `available`, in parts: a key may come more than once. Money that only passes
-	/// through a record never gets a place in `balances`. A buffer, not state: empty between
+	/// through a record never gets a place in a row. A buffer, not state: empty between
 	/// records, and it only keeps its capacity.
-	#[codec(skip)]
 	free: Vec<((AccountId, AssetKind), u128)>,
 }
 
@@ -87,9 +87,9 @@ impl Pool {
 	/// missing from the state and a snapshot of it is refused. It fails only if one key has more
 	/// than fits `u128`, which only a bug can cause.
 	#[cold]
-	pub(super) fn keep_free(&mut self) -> Result<(), BalanceError> {
+	pub(super) fn keep_free(&mut self, rows: &mut Rows) -> Result<(), BalanceError> {
 		for ((account, asset), amount) in std::mem::take(&mut self.free) {
-			self.balances.keep_available(&account, asset, amount)?;
+			rows.change(&account, |row| row.keep_available(asset, amount))?;
 		}
 		Ok(())
 	}
@@ -97,6 +97,7 @@ impl Pool {
 	/// Moves `amount` from `available` to `locked`. On an error nothing changes.
 	pub(super) fn lock(
 		&mut self,
+		held: &mut Held,
 		account: &AccountId,
 		asset: AssetKind,
 		amount: u128,
@@ -104,7 +105,7 @@ impl Pool {
 		if self.available(account, asset)? < amount {
 			return Err(BalanceError::InsufficientAvailable);
 		}
-		self.balances.lock(account, asset, amount)?;
+		held.change(account, |row| row.lock(asset, amount))?;
 		let mut left = amount;
 		for (place, part) in &mut self.free {
 			if *place == (*account, asset) {
@@ -119,22 +120,13 @@ impl Pool {
 	/// Moves `amount` from `locked` back to `available`.
 	pub(super) fn unlock(
 		&mut self,
+		held: &mut Held,
 		account: &AccountId,
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), BalanceError> {
-		self.balances.release(account, asset, amount)?;
+		held.change(account, |row| row.release(asset, amount))?;
 		self.credit(account, asset, amount)
-	}
-
-	/// Removes `amount` from `locked`, to pay for a fill.
-	pub(super) fn spend_locked(
-		&mut self,
-		account: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-	) -> Result<(), BalanceError> {
-		self.balances.release(account, asset, amount)
 	}
 
 	/// Adds a fee to what waits for `fee_account`. A sweep leaves it alone.
@@ -175,25 +167,12 @@ impl Pool {
 			.ok_or(BalanceError::Overflow)
 	}
 
-	/// What `account` has locked in `asset`.
-	pub(super) fn locked(&self, account: &AccountId, asset: AssetKind) -> u128 {
-		self.balances.locked(account, asset)
-	}
-
 	/// The fees that wait for `fee_account` in `asset`.
 	pub(super) fn accrued(&self, fee_account: &AccountId, asset: AssetKind) -> u128 {
 		self.accrued
 			.get(&(*fee_account, asset))
 			.copied()
 			.unwrap_or(0)
-	}
-
-	/// Every non-zero locked balance, sorted by `(account, asset)`.
-	pub(super) fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
-		self.balances
-			.iter()
-			.filter(|(_, balance)| balance.locked > 0)
-			.map(|((account, asset), balance)| (account, asset, balance.locked))
 	}
 
 	/// Every fee that waits, by `(fee account, asset)`.
@@ -286,22 +265,20 @@ impl Pool {
 
 	/// Panics unless nothing is available and the totals are what a recount gives.
 	#[cfg(test)]
-	pub(super) fn assert_swept(&self) {
+	pub(super) fn assert_swept(&self, rows: &Rows) {
 		self.assert_nothing_free();
-		for ((account, asset), balance) in self.balances.iter() {
+		for ((account, asset), balance) in rows.balances() {
 			assert_eq!(balance.available, 0, "{account:?} has free {asset:?}");
 		}
 		assert!(self.accrued.values().all(|amount| *amount > 0));
-		self.assert_counted();
+		self.assert_counted(rows);
 	}
 
-	/// Panics unless the totals are what a recount of the stored parts gives and nothing stored is
-	/// empty.
+	/// Panics unless the totals are what a recount of `rows` and the accrued fees gives.
 	#[cfg(test)]
-	pub(super) fn assert_counted(&self) {
-		self.balances.assert_tidy();
+	pub(super) fn assert_counted(&self, rows: &Rows) {
 		let mut counted: BTreeMap<AssetKind, u128> = BTreeMap::new();
-		for ((_, asset), balance) in self.balances.iter() {
+		for ((_, asset), balance) in rows.balances() {
 			*counted.entry(asset).or_insert(0) += balance.available + balance.locked;
 		}
 		for ((_, asset), amount) in &self.accrued {
@@ -318,9 +295,11 @@ impl Pool {
 }
 
 impl Pool {
-	/// Adds the totals up again. Refuses a pool that holds anything available, a zero, or more of
-	/// an asset than fits `u128`: no record leaves one.
-	pub(super) fn from_stored((balances, accrued): StoredPool) -> Result<Pool, &'static str> {
+	/// Adds the totals up again, and gives the balances back for the rows. Refuses money that is
+	/// available, a zero, or more of an asset than fits `u128`: no record leaves one.
+	pub(super) fn from_stored(
+		(balances, accrued): StoredPool,
+	) -> Result<(Pool, StoredBalances), &'static str> {
 		if balances.values().any(|balance| balance.available > 0) {
 			return Err("the pool holds funds that nothing locks");
 		}
@@ -336,12 +315,12 @@ impl Pool {
 				.checked_add(amount)
 				.ok_or("the pool holds more than u128 of an asset")?;
 		}
-		Ok(Pool {
-			balances: Balances::from_stored(balances),
+		let pool = Pool {
 			accrued,
 			totals,
 			free: Vec::new(),
-		})
+		};
+		Ok((pool, balances))
 	}
 }
 
@@ -370,8 +349,10 @@ mod tests {
 		};
 		let overflow = BalanceError::Overflow;
 		assert_eq!(pool.available(&account, asset), Err(overflow));
-		assert_eq!(pool.lock(&account, asset, 5), Err(overflow));
-		assert_eq!(pool.locked(&account, asset), 0);
+		let mut rows = Rows::default();
+		let mut held = Held::new(&mut rows, account);
+		assert_eq!(pool.lock(&mut held, &account, asset, 5), Err(overflow));
+		assert_eq!(held.read(&account, |row| row.locked(asset)), 0);
 		assert_eq!(pool.sweep(&mut Vec::new(), 0), Err(overflow));
 		assert_eq!(pool.free.len(), 2, "both parts are still there");
 	}
@@ -407,9 +388,10 @@ mod tests {
 		let mut returns = Vec::new();
 		assert!(pool.sweep(&mut returns, 0).is_err());
 		assert_eq!(returns.len(), 1);
-		pool.keep_free().unwrap();
+		let mut rows = Rows::default();
+		pool.keep_free(&mut rows).unwrap();
 		pool.assert_nothing_free();
-		let left: Vec<_> = pool.balances.iter().collect();
+		let left: Vec<_> = rows.balances().collect();
 		let balance = Balance {
 			available: 5,
 			locked: 0,
@@ -433,18 +415,24 @@ mod tests {
 		}
 		assert_eq!(pool.available(&b, native), Ok(7));
 		let before = pool.clone();
+		let mut rows = Rows::default();
+		let mut held = Held::new(&mut rows, b);
 		assert_eq!(
-			pool.lock(&b, native, 8),
+			pool.lock(&mut held, &b, native, 8),
 			Err(BalanceError::InsufficientAvailable)
 		);
 		assert_eq!(pool, before, "an error changes nothing");
-		pool.lock(&b, native, 5).unwrap();
-		pool.lock(&a, native, 1).unwrap();
+		pool.lock(&mut held, &b, native, 5).unwrap();
+		pool.lock(&mut held, &a, native, 1).unwrap();
 		assert_eq!(
-			(pool.available(&b, native), pool.locked(&b, native)),
+			(
+				pool.available(&b, native),
+				held.read(&b, |row| row.locked(native))
+			),
 			(Ok(2), 5)
 		);
-		pool.unlock(&b, native, 1).unwrap();
+		pool.unlock(&mut held, &b, native, 1).unwrap();
+		drop(held);
 		let mut returns = Vec::new();
 		pool.sweep(&mut returns, 0).unwrap();
 		let credit = |account, asset, amount| Return::Credit {
@@ -453,6 +441,6 @@ mod tests {
 			amount,
 		};
 		assert_eq!(returns, [credit(a, other, 7), credit(b, native, 3)]);
-		pool.assert_swept();
+		pool.assert_swept(&rows);
 	}
 }

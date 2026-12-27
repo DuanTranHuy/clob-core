@@ -1,6 +1,6 @@
 //! The order index: the books plus lookups by id, by account, and by nonce.
 
-use super::{Matcher, MatcherError};
+use super::{step::Step, MatcherError};
 use crate::{AccountId, OrderId, Side, TimeInForce};
 use clob_primitives::{MarketId, Seq};
 use scale_codec::{Decode, Encode};
@@ -31,7 +31,7 @@ pub struct Order {
 	pub tif: TimeInForce,
 }
 
-impl Matcher {
+impl Step<'_> {
 	/// Puts an order on its book and in every index. Its funds must already be locked.
 	pub(super) fn rest_order(&mut self, order: Order) -> Result<(), MatcherError> {
 		let market = self
@@ -41,14 +41,20 @@ impl Matcher {
 		market
 			.book
 			.insert(order.side, order.price_ticks, order.priority, order.id);
-		self.index_open(order.account, order.market, order.id)?;
-		self.by_nonce.insert((order.account, order.nonce), order.id);
+		self.index_open(order.account, order.market, order.id, order.nonce)?;
 		self.orders.insert(order.id, order);
 		Ok(())
 	}
 
 	/// Takes an order off its book and out of every index. Unlocks nothing.
 	pub(super) fn remove_order(&mut self, id: OrderId) -> Result<Order, MatcherError> {
+		let order = self.take_off_book(id)?;
+		self.unindex_open(order.account, order.market, id, order.nonce)?;
+		Ok(order)
+	}
+
+	/// Takes an order out of the orders and off its book. It stays in the indexes of its account.
+	pub(super) fn take_off_book(&mut self, id: OrderId) -> Result<Order, MatcherError> {
 		let order = self
 			.orders
 			.remove(&id)
@@ -61,21 +67,6 @@ impl Matcher {
 		if !on_book {
 			return Err(MatcherError::BookCorrupt(id));
 		}
-		self.unindex_open(order.account, order.market, id)?;
-		self.unindex_nonce(order.account, order.nonce, id)?;
 		Ok(order)
-	}
-
-	/// Takes the order or stop `id` out of the nonce index.
-	pub(super) fn unindex_nonce(
-		&mut self,
-		account: AccountId,
-		nonce: u64,
-		id: OrderId,
-	) -> Result<(), MatcherError> {
-		if self.by_nonce.remove(&(account, nonce)) != Some(id) {
-			return Err(MatcherError::BookCorrupt(id));
-		}
-		Ok(())
 	}
 }

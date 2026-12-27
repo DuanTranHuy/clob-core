@@ -10,6 +10,7 @@ mod fees;
 mod few;
 mod fill_cap;
 mod frozen;
+mod index;
 mod legs;
 mod markets;
 mod open_counts;
@@ -20,6 +21,7 @@ mod queue;
 mod release;
 mod rows;
 mod snapshot;
+mod step;
 mod stops;
 #[cfg(test)]
 mod tests;
@@ -43,9 +45,9 @@ use crate::{
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq};
 use legs::LegTally;
-use open_counts::OpenCounts;
 use pool::Pool;
 use queue::TriggeredQueue;
+use rows::Rows;
 use scale_codec::{Decode, Encode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -217,19 +219,18 @@ impl From<MarketFault> for MatcherError {
 /// overflows in the middle of a match. The sum leaves out the free balances, which only the
 /// ledger knows: with a larger supply, what the matcher returns may not fit the balance it goes
 /// to, and that shows only when the ledger takes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Matcher {
 	last_seq: Seq,
 	last_timestamp: Timestamp,
 	mode: EngineMode,
 	fee_account: Option<AccountId>,
 	markets: BTreeMap<MarketId, Market>,
+	/// What each account has: its balances and the indexes of its resting orders and stops. The
+	/// encoding has them apart, each in one collection for all accounts.
+	rows: Rows,
 	pool: Pool,
 	orders: BTreeMap<OrderId, Order>,
-	/// Resting orders and stops by account. The two share one id sequence.
-	by_account: BTreeSet<(AccountId, OrderId)>,
-	/// Resting orders and stops by the nonce they were placed with.
-	by_nonce: BTreeMap<(AccountId, u64), OrderId>,
 	/// The seq of the last message applied from each group.
 	applied: BTreeMap<GroupId, Seq>,
 	/// Stop orders that have not run yet, pending or queued.
@@ -242,23 +243,66 @@ pub struct Matcher {
 	triggered: TriggeredQueue,
 	/// Every stop in `stops` by market, so disabling a market finds its stops, pending and
 	/// queued, without walking the others. Derived, so it is left out of the encoding.
-	#[codec(skip)]
 	stops_by_market: BTreeSet<(MarketId, OrderId)>,
-	/// `by_account` grouped by market. Derived, so it is left out of the encoding; see
-	/// `open_counts`.
-	#[codec(skip)]
-	open_counts: OpenCounts,
 	/// Empty between records, also after one that failed.
-	#[codec(skip)]
 	legs: LegTally,
 	/// Configuration of the journal, not state: left out of the encoding (and of
 	/// `state_hash`). Whoever replays the records sets it with `with_fill_cap`.
-	#[codec(skip)]
 	fill_cap: FillCap,
 	/// Configuration like `fill_cap`. Whoever replays the records sets it with
 	/// `with_fee_interval`.
-	#[codec(skip)]
 	fee_interval: FeeInterval,
+}
+
+/// The state, field by field, with what the rows hold in the places it has in the format. `Stored`
+/// in `snapshot` reads it.
+impl Encode for Matcher {
+	fn size_hint(&self) -> usize {
+		[
+			self.last_seq.size_hint(),
+			self.last_timestamp.size_hint(),
+			self.mode.size_hint(),
+			self.fee_account.size_hint(),
+			self.markets.size_hint(),
+			self.rows.size_hint(),
+			self.pool.accruals().size_hint(),
+			self.orders.size_hint(),
+			self.applied.size_hint(),
+			self.stops.size_hint(),
+			self.stops_by_trigger.size_hint(),
+			self.triggered.size_hint(),
+		]
+		.into_iter()
+		.fold(0, usize::saturating_add)
+	}
+
+	fn encode_to<O: scale_codec::Output + ?Sized>(&self, dest: &mut O) {
+		// Names every field, so that a new one cannot be forgotten here.
+		let Matcher {
+			last_seq,
+			last_timestamp,
+			mode,
+			fee_account,
+			markets,
+			rows,
+			pool,
+			orders,
+			applied,
+			stops,
+			stops_by_trigger,
+			triggered,
+			stops_by_market: _,
+			legs: _,
+			fill_cap: _,
+			fee_interval: _,
+		} = self;
+		(last_seq, last_timestamp, mode, fee_account, markets).encode_to(dest);
+		rows.encode_balances(dest);
+		(pool.accruals(), orders).encode_to(dest);
+		rows.encode_ids(dest);
+		rows.encode_nonces(dest);
+		(applied, stops, stops_by_trigger, triggered).encode_to(dest);
+	}
 }
 
 impl Matcher {
@@ -296,7 +340,7 @@ impl Matcher {
 		}
 		self.run(record).or_else(|error| {
 			self.legs.clear();
-			self.pool.keep_free()?;
+			self.pool.keep_free(&mut self.rows)?;
 			Err(error)
 		})
 	}
@@ -358,40 +402,9 @@ impl Matcher {
 				got: source.seq,
 			});
 		}
-		let outputs = match message {
-			Message::Place { order, funds } => {
-				self.check_nonce(order.account, order.nonce)?;
-				self.pool.attach(&order.account, *funds)?;
-				self.legs.opened(order.account, order.market)?;
-				self.place_order(seq, order, *funds)?
-			}
-			Message::Amend { amend, base, quote } => self.amend(seq, amend, *base, *quote)?,
-			Message::Cancel { cancel } => self.cancel(cancel)?,
-			Message::CancelAll { cancel } => self.cancel_all(cancel)?,
-			Message::PlaceStop { stop, funds } => {
-				self.check_nonce(stop.account, stop.nonce)?;
-				self.pool.attach(&stop.account, *funds)?;
-				self.legs.opened(stop.account, stop.market)?;
-				self.place_stop(seq, stop)?
-			}
-			Message::ReleaseFor {
-				account,
-				asset,
-				need,
-				..
-			} => self.release_for(account, *asset, *need)?,
-		};
+		let outputs = self.step(step::acting(message)).message(seq, message)?;
 		self.applied.insert(source.from, source.seq);
 		Ok(outputs)
-	}
-
-	/// Refuses the nonce of an order or a stop that is still open. The nonce index has room for
-	/// one, so the older could no longer be found by its nonce.
-	fn check_nonce(&self, account: AccountId, nonce: u64) -> Result<(), MatcherError> {
-		if self.by_nonce.contains_key(&(account, nonce)) {
-			return Err(MatcherError::NonceInUse { account, nonce });
-		}
-		Ok(())
 	}
 
 	/// Keccak-256 of the SCALE-encoded state. Equal states have equal hashes.
@@ -426,7 +439,7 @@ impl Matcher {
 
 	/// What the open orders and stops of `account` lock in `asset`.
 	pub fn held(&self, account: &AccountId, asset: AssetKind) -> u128 {
-		self.pool.locked(account, asset)
+		self.rows.get(account).map_or(0, |row| row.locked(asset))
 	}
 
 	/// The fees in `asset` that wait for `fee_account`.
@@ -437,7 +450,7 @@ impl Matcher {
 	/// What open orders and stops lock: every non-zero `(account, asset, amount)`, sorted by
 	/// `(account, asset)`.
 	pub fn locks(&self) -> impl Iterator<Item = (AccountId, AssetKind, u128)> + '_ {
-		self.pool.locks()
+		self.rows.locks()
 	}
 
 	/// The fees that wait: every non-zero `(fee account, asset, amount)`, sorted by

@@ -4,7 +4,8 @@
 
 use super::{
 	place::{crosses_book, within_band, Accepted, Funding, Taker},
-	Matcher, MatcherError,
+	step::Step,
+	MatcherError,
 };
 use crate::{
 	lock::lock_of, Amend, Funds, Order, OrderKind, Output, RejectReason, Side, TimeInForce,
@@ -34,7 +35,7 @@ struct Available {
 	quote: u128,
 }
 
-impl Matcher {
+impl Step<'_> {
 	/// Amends the order `amend.order_nonce` names, with `base` and `quote` units of the
 	/// market's assets to pay for a larger lock. The sender cannot know which of the two the
 	/// order locks, so it attaches both; what the order does not lock or spend stays available
@@ -90,7 +91,8 @@ impl Matcher {
 				asset,
 				freed,
 			} => {
-				self.pool.unlock(&order.account, asset, freed)?;
+				self.pool
+					.unlock(&mut self.held, &order.account, asset, freed)?;
 				let resting = self
 					.orders
 					.get_mut(&order.id)
@@ -108,9 +110,15 @@ impl Matcher {
 				self.remove_order(order.id)?;
 				if let Funding::Locked { asset, amount } = accepted.funding {
 					if amount >= old_lock {
-						self.pool.lock(&order.account, asset, amount - old_lock)?;
+						self.pool
+							.lock(&mut self.held, &order.account, asset, amount - old_lock)?;
 					} else {
-						self.pool.unlock(&order.account, asset, old_lock - amount)?;
+						self.pool.unlock(
+							&mut self.held,
+							&order.account,
+							asset,
+							old_lock - amount,
+						)?;
 					}
 				}
 				let taker = Taker {
@@ -137,9 +145,8 @@ impl Matcher {
 		// The nonce index holds each order and stop under its own account, so another account's
 		// order, a filled one, and a stop are all unknown here: a stop is not in `orders`.
 		let order = *self
-			.by_nonce
-			.get(&(amend.account, amend.order_nonce))
-			.and_then(|id| self.orders.get(id))
+			.open_id(&amend.account, amend.order_nonce)
+			.and_then(|id| self.orders.get(&id))
 			.filter(|order| order.market == amend.market)
 			.ok_or(RejectReason::UnknownOrder)?;
 		if amend.qty_lots == 0 || amend.price_ticks == 0 {

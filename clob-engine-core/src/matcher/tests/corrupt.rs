@@ -51,7 +51,7 @@ fn a_nonce_that_is_open_is_not_taken_again() {
 	}
 	// It is the account's own.
 	h.place(limit(acct(2), Side::Buy, 48, 1, 1));
-	assert_eq!(h.matcher.by_nonce.len(), 4);
+	assert_eq!(h.matcher.rows.nonces().count(), 4);
 }
 
 #[test]
@@ -70,6 +70,18 @@ fn a_new_epoch_needs_a_freeze() {
 
 /// Breaks one index of a matcher with this order and this stop, both of account 1.
 type Fault = fn(&mut Matcher, OrderId, OrderId);
+
+/// Takes `id` out of the ids of account 1.
+fn unlist(m: &mut Matcher, id: OrderId) {
+	let removed = m.rows.change(&acct(1), |row| row.ids.remove(id));
+	assert!(removed.is_some());
+}
+
+/// Takes `nonce` out of the nonces of account 1.
+fn unname(m: &mut Matcher, nonce: u64) {
+	let removed = m.rows.change(&acct(1), |row| row.nonces.remove(nonce));
+	assert!(removed.is_some());
+}
 
 #[test]
 fn a_broken_index_is_fatal() {
@@ -93,25 +105,25 @@ fn a_broken_index_is_fatal() {
 	let cases: [(&str, Fault, Message, OrderId); 6] = [
 		(
 			"order by account",
-			|m, order, _| assert!(m.by_account.remove(&(acct(1), order))),
+			|m, order, _| unlist(m, order),
 			cancel(order),
 			order,
 		),
 		(
 			"order by nonce",
-			|m, _, _| assert!(m.by_nonce.remove(&(acct(1), 1)).is_some()),
+			|m, _, _| unname(m, 1),
 			cancel(order),
 			order,
 		),
 		(
 			"stop by account",
-			|m, _, stop| assert!(m.by_account.remove(&(acct(1), stop))),
+			|m, _, stop| unlist(m, stop),
 			cancel(waiting),
 			waiting,
 		),
 		(
 			"stop by nonce",
-			|m, _, _| assert!(m.by_nonce.remove(&(acct(1), 2)).is_some()),
+			|m, _, _| unname(m, 2),
 			cancel(waiting),
 			waiting,
 		),
@@ -140,10 +152,15 @@ fn a_broken_index_is_fatal() {
 		assert_eq!(answer, Err(MatcherError::BookCorrupt(id)), "{what}");
 		assert_eq!(broken.legs, LegTally::default(), "{what}");
 		broken.pool.assert_nothing_free();
-		broken.pool.assert_counted();
+		broken.rows.assert_tidy();
+		broken.pool.assert_counted(&broken.rows);
+		let bytes = encode_matcher_snapshot(&broken);
+		let (cap, interval) = (FillCap::default(), FeeInterval::default());
+		let read = decode_matcher_snapshot(&bytes, broken.last_seq, cap, interval);
+		assert!(read.is_err(), "{what}");
 	}
 	// An id that is open already cannot come in again.
-	let twice = h.matcher.index_open(acct(1), 0, order);
+	let twice = h.matcher.step(acct(1)).index_open(acct(1), 0, order, 9);
 	assert_eq!(twice, Err(MatcherError::BookCorrupt(order)));
 }
 
@@ -160,7 +177,7 @@ fn a_snapshot_after_a_fatal_error_is_refused() {
 		},
 		funds: quote(520),
 	};
-	let by_nonce: Fault = |m, _, _| assert!(m.by_nonce.remove(&(acct(1), 1)).is_some());
+	let by_nonce: Fault = |m, _, _| unname(m, 1);
 	let order: Fault = |m, id, _| assert!(m.orders.remove(&id).is_some());
 	// The first fails after the fill moved the money, the second before anything is locked.
 	for (what, fault, tif) in [
@@ -178,7 +195,8 @@ fn a_snapshot_after_a_fatal_error_is_refused() {
 		assert_eq!(answer, Err(MatcherError::BookCorrupt(maker)), "{what}");
 		let totals = [(QUOTE, 520), (BASE, 100)].into();
 		assert_eq!(*broken.pool.totals(), totals, "{what}");
-		broken.pool.assert_counted();
+		broken.rows.assert_tidy();
+		broken.pool.assert_counted(&broken.rows);
 		let (cap, interval) = (FillCap::default(), FeeInterval::default());
 		let bytes = encode_matcher_snapshot(&broken);
 		assert_eq!(

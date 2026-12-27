@@ -3,6 +3,7 @@
 
 use super::{
 	place::{within_band, Accepted, Funding, Taker},
+	step::Step,
 	Matcher, MatcherError,
 };
 use crate::{
@@ -71,7 +72,32 @@ impl Matcher {
 			return Ok(Vec::new());
 		};
 		let stop = *self.stops.get(&id).ok_or(MatcherError::BookCorrupt(id))?;
-		let accepted = match self.check_triggered(&stop) {
+		self.step(stop.account).run_stop(seq, &stop)
+	}
+
+	/// Whether a triggered stop waits to run. The sequencer appends
+	/// [`RunTriggeredStop`](super::MatcherInput::RunTriggeredStop) records, a bounded number
+	/// between two other records, while this holds and the exchange is active.
+	pub fn has_triggered(&self) -> bool {
+		!self.triggered.is_empty()
+	}
+
+	/// How many triggered stops wait to run.
+	pub fn triggered_len(&self) -> usize {
+		self.triggered.len()
+	}
+
+	/// Whether stop `id` is triggered and waits to run.
+	pub fn is_triggered(&self, id: OrderId) -> bool {
+		self.triggered.contains(id)
+	}
+}
+
+impl Step<'_> {
+	/// Runs the queued `stop` as an order, or drops it if it fails a check.
+	fn run_stop(&mut self, seq: Seq, stop: &Stop) -> Result<Vec<Output>, MatcherError> {
+		let id = stop.id;
+		let accepted = match self.check_triggered(stop) {
 			Ok(accepted) => accepted,
 			Err(reason) => {
 				self.remove_stop(id)?;
@@ -144,22 +170,5 @@ impl Matcher {
 			fee_account,
 			band,
 		})
-	}
-
-	/// Whether a triggered stop waits to run. The sequencer appends
-	/// [`RunTriggeredStop`](super::MatcherInput::RunTriggeredStop) records, a bounded number
-	/// between two other records, while this holds and the exchange is active.
-	pub fn has_triggered(&self) -> bool {
-		!self.triggered.is_empty()
-	}
-
-	/// How many triggered stops wait to run.
-	pub fn triggered_len(&self) -> usize {
-		self.triggered.len()
-	}
-
-	/// Whether stop `id` is triggered and waits to run.
-	pub fn is_triggered(&self, id: OrderId) -> bool {
-		self.triggered.contains(id)
 	}
 }

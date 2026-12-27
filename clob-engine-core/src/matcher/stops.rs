@@ -2,7 +2,7 @@
 //! the book, holding its lock, until the market trades through its trigger; `triggered` has
 //! what happens then.
 
-use super::{Matcher, MatcherError};
+use super::{step::Step, Matcher, MatcherError};
 use crate::{
 	lock::{locked_asset, stop_is_well_formed, stop_lock},
 	AccountId, CancelReason, OrderId, Output, PlaceStop, RejectReason, Side, StopKind,
@@ -38,7 +38,7 @@ pub struct Stop {
 	pub locked: u128,
 }
 
-impl Matcher {
+impl Step<'_> {
 	/// Places `stop` as stop `id`, paid by the funds that came with it, which the pool already
 	/// holds as available. What the stop does not lock stays available for the sweep. A refused
 	/// stop is an `OrderRejected`, like a refused order.
@@ -63,7 +63,8 @@ impl Matcher {
 				}]);
 			}
 		};
-		self.pool.lock(&stop.account, asset, locked)?;
+		self.pool
+			.lock(&mut self.held, &stop.account, asset, locked)?;
 		let placed = Stop {
 			id,
 			account: stop.account,
@@ -80,8 +81,7 @@ impl Matcher {
 		self.stops_by_market.insert((placed.market, id));
 		self.stops_by_trigger
 			.insert((placed.market, placed.side, placed.trigger_ticks, id), ());
-		self.index_open(placed.account, placed.market, id)?;
-		self.by_nonce.insert((placed.account, placed.nonce), id);
+		self.index_open(placed.account, placed.market, id, placed.nonce)?;
 		Ok(vec![Output::StopPlaced { stop: placed }])
 	}
 
@@ -102,7 +102,10 @@ impl Matcher {
 		if satisfied {
 			return Err(RejectReason::StopWouldTrigger);
 		}
-		if self.open_order_count(&stop.account, stop.market) >= config.max_open_orders {
+		let open = self
+			.held
+			.read(&stop.account, |row| row.open_count(stop.market));
+		if open >= config.max_open_orders {
 			return Err(RejectReason::TooManyOpenOrders);
 		}
 		stop_lock(&config, stop).ok_or(RejectReason::Overflow)
@@ -124,8 +127,7 @@ impl Matcher {
 		if self.stops_by_trigger.remove(&key).is_none() && !self.triggered.remove(id) {
 			return Err(MatcherError::BookCorrupt(id));
 		}
-		self.unindex_open(stop.account, stop.market, id)?;
-		self.unindex_nonce(stop.account, stop.nonce, id)?;
+		self.unindex_open(stop.account, stop.market, id, stop.nonce)?;
 		Ok(stop)
 	}
 
@@ -137,8 +139,9 @@ impl Matcher {
 			.get(&stop.market)
 			.ok_or(MatcherError::UnknownMarket(stop.market))?
 			.config;
+		let asset = locked_asset(&config, stop.side);
 		self.pool
-			.unlock(&stop.account, locked_asset(&config, stop.side), stop.locked)?;
+			.unlock(&mut self.held, &stop.account, asset, stop.locked)?;
 		Ok(stop)
 	}
 
@@ -156,7 +159,9 @@ impl Matcher {
 			reason,
 		})
 	}
+}
 
+impl Matcher {
 	/// Drops every pending and queued stop of `market`, in id order, unlocking what each locked.
 	/// A disabled market accepts no new order, so a stop there could only fail when it runs.
 	pub(super) fn reject_stops_of(
@@ -171,7 +176,12 @@ impl Matcher {
 			.collect();
 		let mut out = Vec::with_capacity(ids.len());
 		for id in ids {
-			let stop = self.remove_stop(id)?;
+			let account = self
+				.stops
+				.get(&id)
+				.ok_or(MatcherError::BookCorrupt(id))?
+				.account;
+			let stop = self.step(account).remove_stop(id)?;
 			out.push(Output::StopRejected {
 				stop_id: id,
 				account: stop.account,
@@ -207,9 +217,5 @@ impl Matcher {
 			.filter(|stop| !queued.contains(&stop.id))
 			.map(|stop| ((stop.market, stop.side, stop.trigger_ticks, stop.id), ()));
 		assert_eq!(self.stops_by_trigger, by_trigger.collect(), "by trigger");
-		for stop in self.stops.values() {
-			let named = self.by_nonce.get(&(stop.account, stop.nonce));
-			assert_eq!(named, Some(&stop.id), "by nonce");
-		}
 	}
 }

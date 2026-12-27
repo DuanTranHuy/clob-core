@@ -1,13 +1,42 @@
 //! `Message::Cancel` and `Message::CancelAll`, and cancelling orders and stops on the matcher's
 //! own initiative. The ledger already checked the signer and the nonce.
 
-use super::{Matcher, MatcherError};
+use super::{step::Step, Matcher, MatcherError, Order, Stop};
 use crate::{
 	lock::lock_of, AccountId, CancelAll, CancelOrder, CancelReason, CancelTarget, OrderId, Output,
 };
 use clob_primitives::MarketId;
+use std::collections::BTreeMap;
+
+/// The account and the market of the resting order or stop `id`. The indexes of an account hold
+/// both kinds.
+fn owner_and_market(
+	orders: &BTreeMap<OrderId, Order>,
+	stops: &BTreeMap<OrderId, Stop>,
+	id: OrderId,
+) -> Option<(AccountId, MarketId)> {
+	if let Some(order) = orders.get(&id) {
+		return Some((order.account, order.market));
+	}
+	stops.get(&id).map(|stop| (stop.account, stop.market))
+}
 
 impl Matcher {
+	/// The open order or stop that `cancel` names by its id or by the nonce it was placed with.
+	/// `None` if it is not open, not the account's, or not in the market: a
+	/// [`Message::Cancel`](crate::Message::Cancel) would answer `CancelRejected`. Reads
+	/// neither the signer nor a clock.
+	pub fn cancel_target(&self, cancel: &CancelOrder) -> Option<OrderId> {
+		let id = match cancel.target {
+			CancelTarget::Id(id) => id,
+			CancelTarget::Nonce(nonce) => self.rows.get(&cancel.account)?.nonces.get(nonce)?,
+		};
+		let place = owner_and_market(&self.orders, &self.stops, id)?;
+		(place == (cancel.account, cancel.market)).then_some(id)
+	}
+}
+
+impl Step<'_> {
 	/// Cancels the targeted order or stop if it is open, owned by the account, and in the
 	/// market. Anything else is a `CancelRejected` that reveals nothing about other accounts.
 	pub(super) fn cancel(&mut self, cancel: &CancelOrder) -> Result<Vec<Output>, MatcherError> {
@@ -22,25 +51,14 @@ impl Matcher {
 		Ok(vec![output])
 	}
 
-	/// The open order or stop that `cancel` names by its id or by the nonce it was placed with.
-	/// `None` if it is not open, not the account's, or not in the market: a
-	/// [`Message::Cancel`](crate::Message::Cancel) would answer `CancelRejected`. Reads
-	/// neither the signer nor a clock.
-	pub fn cancel_target(&self, cancel: &CancelOrder) -> Option<OrderId> {
+	/// [`Matcher::cancel_target`] while a record applies.
+	fn cancel_target(&self, cancel: &CancelOrder) -> Option<OrderId> {
 		let id = match cancel.target {
 			CancelTarget::Id(id) => id,
-			CancelTarget::Nonce(nonce) => *self.by_nonce.get(&(cancel.account, nonce))?,
+			CancelTarget::Nonce(nonce) => self.open_id(&cancel.account, nonce)?,
 		};
-		(self.owner_and_market(id)? == (cancel.account, cancel.market)).then_some(id)
-	}
-
-	/// The account and the market of the resting order or stop `id`. The account and nonce
-	/// indexes hold both kinds.
-	fn owner_and_market(&self, id: OrderId) -> Option<(AccountId, MarketId)> {
-		if let Some(order) = self.orders.get(&id) {
-			return Some((order.account, order.market));
-		}
-		self.stops.get(&id).map(|stop| (stop.account, stop.market))
+		let place = owner_and_market(self.orders, self.stops, id)?;
+		(place == (cancel.account, cancel.market)).then_some(id)
 	}
 
 	/// Cancels every open order and stop of the account in scope, in ascending id, then
@@ -56,15 +74,11 @@ impl Matcher {
 		// The ids are fixed before the first cancel: what is open when the record applies is
 		// what goes, all of it in this one record.
 		let mut ids = Vec::new();
-		for (_, id) in self
-			.by_account
-			.range((cancel.account, OrderId::MIN)..=(cancel.account, OrderId::MAX))
-		{
-			let (_, market) = self
-				.owner_and_market(*id)
-				.ok_or(MatcherError::BookCorrupt(*id))?;
+		for id in self.open_ids(&cancel.account) {
+			let (_, market) = owner_and_market(self.orders, self.stops, id)
+				.ok_or(MatcherError::BookCorrupt(id))?;
 			if cancel.market.is_none_or(|scope| scope == market) {
-				ids.push(*id);
+				ids.push(id);
 			}
 		}
 		let count = u32::try_from(ids.len()).map_err(|_| MatcherError::Overflow)?;
@@ -103,7 +117,8 @@ impl Matcher {
 			.config;
 		let (asset, amount) = lock_of(&config, order.side, order.price_ticks, order.remaining_lots)
 			.ok_or(MatcherError::Overflow)?;
-		self.pool.unlock(&order.account, asset, amount)?;
+		self.pool
+			.unlock(&mut self.held, &order.account, asset, amount)?;
 		Ok(Output::OrderCancelled {
 			order_id: id,
 			account: order.account,
