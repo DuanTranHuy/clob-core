@@ -4,6 +4,45 @@ All notable changes to `clob-engine-core` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- **Breaking:** Drop accounts from the matcher.
+- Snapshot ledger, matcher, and join.
+- Build batches from fused records.
+- Reset both machines on unfreeze.
+- Release held funds for withdrawals.
+- Run triggered stops in the matcher.
+- Fund stops through the matcher.
+- Fund amends through the matcher.
+- Add fused join and oracle test.
+- Cancel and accrue fees in matcher.
+- Add matcher with funded placement.
+- Add nonce windows and agent grants.
+- Add crate with chain inputs.
+- Add lock and message vocabulary.
+
+### Changed
+
+- Free and encode account rows at today's cost.
+- Look a closing maker up once.
+- Walk an account once per record.
+- Walk each pool entry once per record.
+- Take a record's returns without maps.
+- Reuse the matcher's scratch buffers.
+
+### Fixed
+
+- Restore the codec marker and exact arithmetic.
+- Refuse a snapshot after a failed fill.
+- Keep unswept funds after a fatal error.
+- Refuse records that break an index.
+- Name the check a snapshot failed.
+- Stay frozen until the epoch reset.
+- Stop the join after a late error.
+- Refuse a snapshot with a shared id.
+
 ## [0.2.1] - 2026-12-22
 
 ### Changed
