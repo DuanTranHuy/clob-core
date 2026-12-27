@@ -3,7 +3,10 @@
 use clob_engine_core::{AccountId, BalanceError};
 use clob_primitives::AssetKind;
 use scale_codec::Encode;
-use std::collections::BTreeMap;
+use std::collections::{
+	btree_map::{Entry, OccupiedEntry},
+	BTreeMap,
+};
 
 /// Every free balance, keyed by `(account, asset)`, in the asset's smallest units. Zero
 /// balances are not stored, so equal balances always encode (and hash) the same.
@@ -66,8 +69,17 @@ impl Available {
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), BalanceError> {
-		let after = self.after_credit(account, asset, amount)?;
-		self.set(account, asset, after);
+		match self.entries.entry((*account, asset)) {
+			Entry::Occupied(mut entry) => {
+				let balance = entry.get_mut();
+				*balance = balance.checked_add(amount).ok_or(BalanceError::Overflow)?;
+			}
+			Entry::Vacant(entry) => {
+				if amount > 0 {
+					entry.insert(amount);
+				}
+			}
+		}
 		Ok(())
 	}
 
@@ -78,12 +90,16 @@ impl Available {
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), BalanceError> {
-		let after = self
-			.get(account, asset)
-			.checked_sub(amount)
-			.ok_or(BalanceError::InsufficientAvailable)?;
-		self.set(account, asset, after);
-		Ok(())
+		self.free(account, asset).debit(amount)
+	}
+
+	/// One balance, found once, to look at and then debit.
+	pub(crate) fn free(&mut self, account: &AccountId, asset: AssetKind) -> Free<'_> {
+		let entry = match self.entries.entry((*account, asset)) {
+			Entry::Occupied(entry) => Some(entry),
+			Entry::Vacant(_) => None,
+		};
+		Free { entry }
 	}
 
 	/// Replaces the balance.
@@ -93,6 +109,35 @@ impl Available {
 		} else {
 			self.entries.insert((*account, asset), balance);
 		}
+	}
+}
+
+/// One free balance of [`Available`]. Dropping it changes nothing.
+pub(crate) struct Free<'a> {
+	/// `None` if the balance is zero, which is not stored.
+	entry: Option<OccupiedEntry<'a, (AccountId, AssetKind), u128>>,
+}
+
+impl Free<'_> {
+	/// How much is free.
+	pub(crate) fn amount(&self) -> u128 {
+		self.entry.as_ref().map_or(0, |entry| *entry.get())
+	}
+
+	/// Takes `amount` off. On an error nothing changes.
+	pub(crate) fn debit(self, amount: u128) -> Result<(), BalanceError> {
+		let after = self
+			.amount()
+			.checked_sub(amount)
+			.ok_or(BalanceError::InsufficientAvailable)?;
+		if let Some(mut entry) = self.entry {
+			if after == 0 {
+				entry.remove();
+			} else {
+				entry.insert(after);
+			}
+		}
+		Ok(())
 	}
 }
 

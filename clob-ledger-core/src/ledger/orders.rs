@@ -2,7 +2,7 @@
 //! checks, the debit, and the message that carries the funds. Checks that need the book are the
 //! matcher's.
 
-use super::{Ledger, LedgerError, Outbound, Step};
+use super::{nonces::fresh_nonce, Ledger, LedgerError, Outbound, Step};
 use clob_engine_core::{
 	lock::{
 		lock_of, order_funds, order_is_well_formed, stop_is_well_formed, stop_lock, OrderFunds,
@@ -20,6 +20,21 @@ fn order_rejected(account: AccountId, nonce: u64, reason: RejectReason) -> Outpu
 		nonce,
 		reason,
 	}
+}
+
+/// What an order and a stop have in common for the ledger.
+struct Placement<'a> {
+	account: AccountId,
+	market: MarketId,
+	nonce: u64,
+	signer: &'a Signer,
+}
+
+/// The funds an order or a stop needs.
+struct Wanted {
+	asset: AssetKind,
+	/// `None` for all that is free, which must be more than nothing.
+	amount: Option<u128>,
 }
 
 /// The `(base, quote)` to attach to `amend`: of each asset what the amended order would lock if
@@ -98,31 +113,17 @@ impl Ledger {
 		order: &PlaceOrder,
 		step: &mut Step,
 	) -> Result<(), LedgerError> {
-		let signed = self
-			.check_signer(&order.account, &order.signer, now)
-			.and_then(|()| self.check_nonce(&order.account, &order.signer, order.nonce, now));
-		if let Err(reason) = signed {
-			let rejected = order_rejected(order.account, order.nonce, reason);
-			step.outputs.push(rejected);
-			return Ok(());
-		}
-		match self.funds_for(now, order) {
-			Ok(funds) => {
-				let message = Message::Place {
-					order: *order,
-					funds,
-				};
-				let sent =
-					self.open_leg(order.account, order.market, order.nonce, funds, message)?;
-				step.messages.push(sent);
-			}
-			Err(reason) => {
-				self.spend_nonce(&order.account, order.nonce);
-				let rejected = order_rejected(order.account, order.nonce, reason);
-				step.outputs.push(rejected);
-			}
-		}
-		Ok(())
+		let placement = Placement {
+			account: order.account,
+			market: order.market,
+			nonce: order.nonce,
+			signer: &order.signer,
+		};
+		let wanted = self.wanted_by(now, order);
+		self.place(now, placement, wanted, step, |funds| Message::Place {
+			order: *order,
+			funds,
+		})
 	}
 
 	/// Debits what `stop` locks, counts an open leg, and sends the stop with its funds to the
@@ -137,51 +138,79 @@ impl Ledger {
 		stop: &PlaceStop,
 		step: &mut Step,
 	) -> Result<(), LedgerError> {
-		let signed = self
-			.check_signer(&stop.account, &stop.signer, now)
-			.and_then(|()| self.check_nonce(&stop.account, &stop.signer, stop.nonce, now));
-		if let Err(reason) = signed {
-			let rejected = order_rejected(stop.account, stop.nonce, reason);
-			step.outputs.push(rejected);
-			return Ok(());
-		}
-		match self.funds_for_stop(now, stop) {
-			Ok(funds) => {
-				let message = Message::PlaceStop { stop: *stop, funds };
-				let sent = self.open_leg(stop.account, stop.market, stop.nonce, funds, message)?;
-				step.messages.push(sent);
-			}
-			Err(reason) => {
-				self.spend_nonce(&stop.account, stop.nonce);
-				let rejected = order_rejected(stop.account, stop.nonce, reason);
-				step.outputs.push(rejected);
-			}
-		}
-		Ok(())
+		let placement = Placement {
+			account: stop.account,
+			market: stop.market,
+			nonce: stop.nonce,
+			signer: &stop.signer,
+		};
+		let wanted = self.wanted_by_stop(now, stop);
+		self.place(now, placement, wanted, step, |funds| Message::PlaceStop {
+			stop: *stop,
+			funds,
+		})
 	}
 
-	/// Debits `funds`, spends the nonce, counts an open leg, and addresses `message` to the
-	/// market's group.
-	fn open_leg(
+	/// Checks the signer, the nonce, and the funds, in that order, then debits the funds, spends
+	/// the nonce, counts an open leg, and addresses the message to the market's group. `wanted`
+	/// holds the first of the checks between the nonce and the funds that failed; it counts only
+	/// if the nonce is fresh.
+	///
+	/// The window, the balance, and the leg count are each found once and written at the end, when
+	/// nothing can fail any more.
+	fn place(
 		&mut self,
-		account: AccountId,
-		market: MarketId,
-		nonce: u64,
-		funds: Funds,
-		message: Message,
-	) -> Result<Outbound, LedgerError> {
-		// Whatever can fail runs before the first change.
-		let legs = self
-			.open_legs(&account, market)
-			.checked_add(1)
-			.ok_or(LedgerError::Overflow)?;
-		self.available.debit(&account, funds.asset, funds.amount)?;
-		self.spend_nonce(&account, nonce);
-		self.open_legs.insert((account, market), legs);
-		Ok(Outbound {
+		now: Timestamp,
+		placement: Placement,
+		wanted: Result<Wanted, RejectReason>,
+		step: &mut Step,
+		message: impl FnOnce(Funds) -> Message,
+	) -> Result<(), LedgerError> {
+		let Placement {
+			account,
+			market,
+			nonce,
+			signer,
+		} = placement;
+		let fresh = self
+			.check_signer(&account, signer, now)
+			.and_then(|()| fresh_nonce(&mut self.nonces, &account, signer, nonce, now));
+		let fresh = match fresh {
+			Ok(fresh) => fresh,
+			Err(reason) => {
+				step.outputs.push(order_rejected(account, nonce, reason));
+				return Ok(());
+			}
+		};
+		let funded = wanted.and_then(|Wanted { asset, amount }| {
+			let free = self.available.free(&account, asset);
+			let affordable = amount.map_or(free.amount() > 0, |amount| amount <= free.amount());
+			if !affordable {
+				return Err(RejectReason::InsufficientBalance);
+			}
+			let amount = amount.unwrap_or(free.amount());
+			Ok((free, Funds { asset, amount }))
+		});
+		let (free, funds) = match funded {
+			Ok(funded) => funded,
+			Err(reason) => {
+				fresh.spend();
+				step.outputs.push(order_rejected(account, nonce, reason));
+				return Ok(());
+			}
+		};
+		// Only a count that is stored can overflow, so an error leaves no zero behind.
+		let legs = self.open_legs.entry((account, market)).or_insert(0);
+		let more = legs.checked_add(1).ok_or(LedgerError::Overflow)?;
+		// Cannot fail: it takes at most what is free.
+		free.debit(funds.amount)?;
+		fresh.spend();
+		*legs = more;
+		step.messages.push(Outbound {
 			to: self.config.routes.group_of(market),
-			message,
-		})
+			message: message(funds),
+		});
+		Ok(())
 	}
 
 	/// Debits what `amend` could need of either asset and sends it to the market's group; the
@@ -272,39 +301,39 @@ impl Ledger {
 		Ok(config)
 	}
 
-	/// The funds to debit for `order`, or the first check it fails.
-	fn funds_for(&self, now: Timestamp, order: &PlaceOrder) -> Result<Funds, RejectReason> {
+	/// What `order` needs, or the first check it fails. The balance is not looked at.
+	fn wanted_by(&self, now: Timestamp, order: &PlaceOrder) -> Result<Wanted, RejectReason> {
 		let config = self.tradable(now, order.expiry, order.market)?;
 		if !order_is_well_formed(order) {
 			return Err(RejectReason::InvalidOrder);
 		}
-		let free = |asset: AssetKind| self.available.get(&order.account, asset);
-		let (funds, affordable) = match order_funds(config, order).ok_or(RejectReason::Overflow)? {
-			OrderFunds::Lock { asset, amount } => (Funds { asset, amount }, free(asset) >= amount),
-			// How much a market buy spends depends on the book, so all the free quote goes with
-			// it and the rest comes back. It needs some to start.
-			OrderFunds::QuoteBudget => {
-				let (asset, amount) = (config.quote, free(config.quote));
-				(Funds { asset, amount }, amount > 0)
-			}
-		};
-		if !affordable {
-			return Err(RejectReason::InsufficientBalance);
-		}
-		Ok(funds)
+		Ok(
+			match order_funds(config, order).ok_or(RejectReason::Overflow)? {
+				OrderFunds::Lock { asset, amount } => Wanted {
+					asset,
+					amount: Some(amount),
+				},
+				// How much a market buy spends depends on the book, so all the free quote goes
+				// with it and the rest comes back. It needs some to start.
+				OrderFunds::QuoteBudget => Wanted {
+					asset: config.quote,
+					amount: None,
+				},
+			},
+		)
 	}
 
-	/// The funds to debit for `stop`, or the first check it fails.
-	fn funds_for_stop(&self, now: Timestamp, stop: &PlaceStop) -> Result<Funds, RejectReason> {
+	/// What `stop` locks, or the first check it fails. The balance is not looked at.
+	fn wanted_by_stop(&self, now: Timestamp, stop: &PlaceStop) -> Result<Wanted, RejectReason> {
 		let config = self.tradable(now, stop.expiry, stop.market)?;
 		if !stop_is_well_formed(config, stop) {
 			return Err(RejectReason::InvalidOrder);
 		}
 		let (asset, amount) = stop_lock(config, stop).ok_or(RejectReason::Overflow)?;
-		if self.available.get(&stop.account, asset) < amount {
-			return Err(RejectReason::InsufficientBalance);
-		}
-		Ok(Funds { asset, amount })
+		Ok(Wanted {
+			asset,
+			amount: Some(amount),
+		})
 	}
 
 	/// Sends the cancel to the market's group if the account has an open leg there. Without one

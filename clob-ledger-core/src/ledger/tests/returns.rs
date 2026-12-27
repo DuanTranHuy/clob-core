@@ -319,6 +319,50 @@ fn the_returns_of_one_record_apply_like_a_run() {
 	);
 }
 
+/// An error in the last entry takes back all the ones before it: a balance and a count that were
+/// stored, ones that were not, and zeros.
+#[test]
+fn a_late_error_leaves_no_trace_of_the_entries_before_it() {
+	let mut ledger = legs_in_two_markets();
+	ledger
+		.available
+		.credit(&acct(3), BASE, u128::MAX)
+		.expect("fits");
+	// Stored: 5 quote of account 1. Not stored: its base, and any balance of account 2.
+	let credits = [
+		credit(1, QUOTE, 10),
+		credit(1, BASE, 20),
+		credit(2, QUOTE, 0),
+		credit(2, BASE, 30),
+	];
+	assert_eq!(ledger.available(&acct(1), QUOTE), 5);
+	assert_eq!(ledger.available(&acct(1), BASE), 0);
+	let overflow = LedgerError::Balance(BalanceError::Overflow);
+	let too_many = LedgerError::TooManyClosed {
+		account: acct(3),
+		market: 0,
+		open: 0,
+		closed: 1,
+	};
+	// One of two legs closes, the only one, none of one, and none of none.
+	let legs = [
+		closed(1, 0, 1),
+		closed(1, 1, 1),
+		closed(2, 0, 0),
+		closed(2, 1, 0),
+	];
+	let late_credit = [&credits[..], &[credit(3, BASE, 1)]].concat();
+	let late_closed = [&credits[..], &legs, &[closed(3, 0, 1)]].concat();
+	let hash = ledger.state_hash();
+	for (returns, error) in [(late_credit, overflow), (late_closed, too_many)] {
+		assert!(is_in_order(&returns), "{returns:?}");
+		let mut after = ledger.clone();
+		assert_eq!(after.receive_record(1, 1, &returns), Err(error));
+		assert_eq!(after, ledger, "{returns:?}");
+		assert_eq!(after.state_hash(), hash, "{returns:?}");
+	}
+}
+
 /// Entries that repeat a key add up, which only the packed run sees.
 #[test]
 fn returns_out_of_order_are_not_taken_directly() {

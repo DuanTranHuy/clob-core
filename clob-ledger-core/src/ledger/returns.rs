@@ -4,7 +4,7 @@ use super::{Ledger, LedgerError, Step};
 use crate::Returns;
 use clob_engine_core::{AccountId, BalanceError, GroupId, Return};
 use clob_primitives::{MarketId, Seq};
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 impl Ledger {
 	/// The seq of the last record of matcher group `from` whose returns are applied; 0 before
@@ -63,8 +63,9 @@ impl Ledger {
 
 	/// Does what [`Returns::from_run`] and `receive` do with what group `from` returned for its
 	/// one record `seq`, and answers the same, errors included. `Fused` calls it for every
-	/// record. A matcher names each key once, so no entry depends on another, and each can be
-	/// checked where it lies. Entries in any other order take the long way.
+	/// record. A matcher names each key once, so no entry depends on another. Each is checked and
+	/// written where it lies, and if one fails, the ones before it are taken back. Entries in any
+	/// other order take the long way.
 	pub(crate) fn receive_record(
 		&mut self,
 		from: GroupId,
@@ -79,42 +80,13 @@ impl Ledger {
 			return Ok(Step::default());
 		};
 		self.check_newer(from, seq)?;
-		// As in `receive`, nothing is written until every entry passes.
-		for item in returns {
-			match item {
-				Return::Credit {
-					account,
-					asset,
-					amount,
-				} => {
-					self.available.after_credit(account, *asset, *amount)?;
+		for (at, item) in returns.iter().enumerate() {
+			if let Err(error) = self.take(item) {
+				let (taken, _) = returns.split_at(at);
+				for item in taken {
+					self.give_back(item)?;
 				}
-				Return::Closed {
-					account,
-					market,
-					legs,
-				} => {
-					self.legs_after(account, *market, *legs)?;
-				}
-				Return::Released { .. } => {}
-			}
-		}
-		for item in returns {
-			match item {
-				Return::Credit {
-					account,
-					asset,
-					amount,
-				} => self.available.credit(account, *asset, *amount)?,
-				Return::Closed {
-					account,
-					market,
-					legs,
-				} => {
-					let open = self.legs_after(account, *market, *legs)?;
-					self.set_open_legs((*account, *market), open);
-				}
-				Return::Released { .. } => {}
+				return Err(error);
 			}
 		}
 		self.applied.insert(from, seq);
@@ -137,20 +109,73 @@ impl Ledger {
 		Ok(())
 	}
 
-	/// How many legs stay open in the ledger after `closed` of them close.
-	fn legs_after(
-		&self,
+	/// Applies one credit or closed leg count. On an error nothing changes.
+	fn take(&mut self, item: &Return) -> Result<(), LedgerError> {
+		match item {
+			Return::Credit {
+				account,
+				asset,
+				amount,
+			} => self.available.credit(account, *asset, *amount)?,
+			Return::Closed {
+				account,
+				market,
+				legs,
+			} => self.close_legs(account, *market, *legs)?,
+			Return::Released { .. } => {}
+		}
+		Ok(())
+	}
+
+	/// Undoes `take`. It cannot fail right after it, since both sums were there before. A balance
+	/// or a count that was not stored is not stored again.
+	fn give_back(&mut self, item: &Return) -> Result<(), LedgerError> {
+		match item {
+			Return::Credit {
+				account,
+				asset,
+				amount,
+			} => self.available.debit(account, *asset, *amount)?,
+			Return::Closed {
+				account,
+				market,
+				legs,
+			} => {
+				let open = self.open_legs(account, *market).checked_add(*legs);
+				self.set_open_legs((*account, *market), open.ok_or(LedgerError::Overflow)?);
+			}
+			Return::Released { .. } => {}
+		}
+		Ok(())
+	}
+
+	/// Takes `closed` legs off the open ones. On an error nothing changes.
+	fn close_legs(
+		&mut self,
 		account: &AccountId,
 		market: MarketId,
 		closed: u32,
-	) -> Result<u32, LedgerError> {
-		let open = self.open_legs(account, market);
-		open.checked_sub(closed).ok_or(LedgerError::TooManyClosed {
+	) -> Result<(), LedgerError> {
+		let too_many = |open| LedgerError::TooManyClosed {
 			account: *account,
 			market,
 			open,
 			closed,
-		})
+		};
+		match self.open_legs.entry((*account, market)) {
+			Entry::Occupied(mut entry) => {
+				let open = *entry.get();
+				let left = open.checked_sub(closed).ok_or_else(|| too_many(open))?;
+				if left == 0 {
+					entry.remove();
+				} else {
+					entry.insert(left);
+				}
+				Ok(())
+			}
+			Entry::Vacant(_) if closed == 0 => Ok(()),
+			Entry::Vacant(_) => Err(too_many(0)),
+		}
 	}
 
 	/// Replaces the count of open legs. A zero is not stored.
