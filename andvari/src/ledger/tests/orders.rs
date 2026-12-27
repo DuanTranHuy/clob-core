@@ -134,14 +134,16 @@ fn a_ledger_reject_sends_no_message() {
 	];
 	for (order, reason) in cases {
 		let mut h = funded();
-		let before = h.ledger.clone();
+		let mut before = h.ledger.clone();
 		assert_eq!(h.place(order), rejected(&order, reason), "{order:?}");
 		// Only the nonce is spent.
 		assert_eq!(h.place(ok), rejected(&ok, RejectReason::NonceReused));
+		before
+			.rows
+			.change(&acct(1), |row| row.spend_nonce(order.nonce));
 		let expected = Ledger {
 			last_seq: h.ledger.last_seq,
 			last_timestamp: h.ledger.last_timestamp,
-			nonces: h.ledger.nonces.clone(),
 			..before
 		};
 		assert_eq!(h.ledger, expected, "{order:?}");
@@ -269,7 +271,9 @@ fn market_buy_attaches_the_whole_free_quote() {
 #[test]
 fn a_leg_count_that_overflows_is_fatal() {
 	let mut h = funded();
-	h.ledger.open_legs.insert((acct(1), 0), u32::MAX);
+	h.ledger
+		.rows
+		.change(&acct(1), |row| row.set_legs(0, u32::MAX));
 	let before = h.ledger.clone();
 	let order = limit(acct(1), Side::Buy, 50, 1, 1);
 	assert_eq!(
@@ -450,6 +454,6 @@ fn check_nonce_answers_what_use_nonce_does() {
 fn open_legs_are_part_of_the_state_hash() {
 	let h = funded();
 	let mut other = h.clone();
-	other.ledger.open_legs.insert((acct(1), 0), 1);
+	other.ledger.rows.change(&acct(1), |row| row.set_legs(0, 1));
 	assert_ne!(h.ledger.state_hash(), other.ledger.state_hash());
 }

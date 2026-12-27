@@ -1,7 +1,6 @@
 //! Inputs that only happen while the pallet is frozen.
 
 use super::{Ledger, LedgerError};
-use crate::Available;
 use clob_engine_core::{AccountId, EngineMode, Output};
 use clob_primitives::{AssetKind, Epoch};
 
@@ -20,7 +19,7 @@ impl Ledger {
 		if self.mode != EngineMode::Frozen {
 			return Err(LedgerError::NotFrozen);
 		}
-		self.available.set(who, asset, 0);
+		self.rows.change(who, |row| row.set_free(asset, 0));
 		Ok(())
 	}
 
@@ -49,10 +48,9 @@ impl Ledger {
 		if !sorted {
 			return Err(LedgerError::InvalidLedger);
 		}
-		self.available = Available::from_entries(ledger);
+		self.rows.reset(ledger);
 		self.payouts.clear();
 		self.waiting.clear();
-		self.open_legs.clear();
 		self.applied.clear();
 		self.epoch = epoch;
 		self.mode = EngineMode::Active;

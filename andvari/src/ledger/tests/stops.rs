@@ -88,13 +88,12 @@ fn a_refused_stop_spends_only_its_nonce() {
 		),
 	] {
 		let mut h = funded();
-		let before = h.ledger_after_a_record();
+		let mut expected = h.ledger_after_a_record();
 		let step = h.apply(Input::PlaceStop(stop));
 		assert_eq!(step, rejected(&stop, reason), "{stop:?}");
-		let expected = Ledger {
-			nonces: h.ledger.nonces.clone(),
-			..before
-		};
+		expected
+			.rows
+			.change(&acct(1), |row| row.spend_nonce(stop.nonce));
 		assert_eq!(h.ledger, expected, "{stop:?}");
 		let again = h.apply(Input::PlaceStop(ok));
 		assert_eq!(again, rejected(&ok, RejectReason::NonceReused));
@@ -198,7 +197,9 @@ fn a_refused_signer_or_nonce_spends_nothing() {
 #[test]
 fn a_leg_count_that_overflows_is_fatal() {
 	let mut h = funded();
-	h.ledger.open_legs.insert((acct(1), 0), u32::MAX);
+	h.ledger
+		.rows
+		.change(&acct(1), |row| row.set_legs(0, u32::MAX));
 	assert_eq!(
 		h.try_apply(Input::PlaceStop(buy(1))),
 		Err(LedgerError::Overflow)

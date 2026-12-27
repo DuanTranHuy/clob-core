@@ -8,9 +8,11 @@
 //! deposit or a failed payout does not answer it early.
 
 use super::{Ledger, LedgerError, Outbound, Step};
+use crate::{rows::Row, Routes};
 use clob_engine_core::{AccountId, GroupId, Message, Output};
-use clob_primitives::{AssetKind, MarketId, WithdrawId};
+use clob_primitives::{AssetKind, MarketConfig, MarketId, WithdrawId};
 use scale_codec::{Decode, Encode};
+use std::collections::BTreeMap;
 
 /// A withdraw request the ledger answered with `amount > 0`, already debited, until the chain
 /// reports the payout (`Withdrawn`) or its failure (`WithdrawFailed`).
@@ -69,8 +71,8 @@ impl Ledger {
 			return Err(LedgerError::DuplicateWithdrawal(id));
 		}
 		let mut step = Step::default();
-		match self.next_ask(id, who, asset, amount, None) {
-			Some(ask) => {
+		match self.ask_or_pay(id, who, asset, amount, None) {
+			Reply::Ask(ask) => {
 				let request = Waiting {
 					who: *who,
 					asset,
@@ -81,7 +83,7 @@ impl Ledger {
 				self.waiting.insert(id, request);
 				step.messages.push(ask);
 			}
-			None => step.outputs.push(self.pay(id, who, asset, amount)?),
+			Reply::Answer(answer) => step.outputs.push(answer),
 		}
 		Ok(step)
 	}
@@ -90,7 +92,7 @@ impl Ledger {
 	/// request that still waits is answered, or the next group is asked. One that the block
 	/// bound answered before its group did is no longer here and is skipped. `receive` passes at
 	/// most one, so this sends at most one message.
-	pub(super) fn released(&mut self, ids: &[WithdrawId]) -> Result<Step, LedgerError> {
+	pub(super) fn released(&mut self, ids: &[WithdrawId]) -> Step {
 		let mut step = Step::default();
 		for id in ids {
 			let Some(request) = self.waiting.get(id).copied() else {
@@ -103,26 +105,26 @@ impl Ledger {
 				asked,
 				..
 			} = request;
-			match self.next_ask(*id, &who, asset, amount, Some(asked)) {
-				Some(ask) => {
+			match self.ask_or_pay(*id, &who, asset, amount, Some(asked)) {
+				Reply::Ask(ask) => {
 					let asked = ask.to;
 					self.waiting.insert(*id, Waiting { asked, ..request });
 					step.messages.push(ask);
 				}
-				None => {
+				Reply::Answer(answer) => {
 					self.waiting.remove(id);
-					step.outputs.push(self.pay(*id, &who, asset, amount)?);
+					step.outputs.push(answer);
 				}
 			}
 		}
-		Ok(step)
+		step
 	}
 
 	/// Chain block `number` was finalized: answers the requests that waited their
 	/// `withdraw_blocks`, in ascending id and at most `withdraw_answers` of them. The others wait
 	/// for the next marker. A wait whose end does not fit a block number never ends here, since
 	/// no block gets there.
-	pub(super) fn end_waits(&mut self, number: u32) -> Result<Step, LedgerError> {
+	pub(super) fn end_waits(&mut self, number: u32) -> Step {
 		let blocks = self.config.withdraw_blocks;
 		let ended = |request: &Waiting| {
 			let end = request.block.checked_add(blocks);
@@ -139,10 +141,14 @@ impl Ledger {
 		let mut step = Step::default();
 		for (id, request) in requests {
 			self.waiting.remove(&id);
-			let answer = self.pay(id, &request.who, request.asset, request.amount)?;
-			step.outputs.push(answer);
+			let Waiting {
+				who, asset, amount, ..
+			} = request;
+			let paid = self.rows.change(&who, |row| row.take_up_to(asset, amount));
+			step.outputs
+				.push(self.answer(id, &who, asset, amount, paid));
 		}
-		Ok(step)
+		step
 	}
 
 	/// The payout happened; forget it. A request that still waits has none: the chain reports
@@ -160,8 +166,8 @@ impl Ledger {
 			.payouts
 			.get(&id)
 			.ok_or(LedgerError::UnknownWithdrawal(id))?;
-		self.available
-			.credit(&payout.who, payout.asset, payout.amount)?;
+		self.rows
+			.change(&payout.who, |row| row.credit(payout.asset, payout.amount))?;
 		self.payouts.remove(&id);
 		Ok(())
 	}
@@ -176,19 +182,52 @@ impl Ledger {
 		Ok(())
 	}
 
-	/// Pays `min(amount, free balance)`, debited now so that it cannot be traded while the batch
-	/// settles, and says so. Zero opens no payout.
-	fn pay(
+	/// Asks the next group for what the free balance lacks. If it lacks nothing or no group is left
+	/// to ask, pays `min(amount, free balance)`, debited now so that it cannot be traded while the
+	/// batch settles.
+	fn ask_or_pay(
 		&mut self,
 		id: WithdrawId,
 		who: &AccountId,
 		asset: AssetKind,
 		amount: u128,
-	) -> Result<Output, LedgerError> {
-		let paid = amount.min(self.available.get(who, asset));
+		asked: Option<GroupId>,
+	) -> Reply {
+		let (markets, routes) = (&self.markets, &self.config.routes);
+		let paid = self.rows.change(who, |row| {
+			let need = amount.saturating_sub(row.free(asset));
+			let next = (need > 0)
+				.then(|| next_group(row, markets, routes, asset, asked))
+				.flatten();
+			match next {
+				Some(to) => Err((to, need)),
+				None => Ok(row.take_up_to(asset, amount)),
+			}
+		});
+		match paid {
+			Ok(paid) => Reply::Answer(self.answer(id, who, asset, amount, paid)),
+			Err((to, need)) => Reply::Ask(Outbound {
+				to,
+				message: Message::ReleaseFor {
+					withdraw_id: id,
+					account: *who,
+					asset,
+					need,
+				},
+			}),
+		}
+	}
+
+	/// The answer to a request for which `paid` was debited. Opens the payout, unless it is zero.
+	fn answer(
+		&mut self,
+		id: WithdrawId,
+		who: &AccountId,
+		asset: AssetKind,
+		requested: u128,
+		paid: u128,
+	) -> Output {
 		if paid > 0 {
-			// Cannot fail: it takes at most what is free.
-			self.available.debit(who, asset, paid)?;
 			let payout = Payout {
 				who: *who,
 				asset,
@@ -196,58 +235,42 @@ impl Ledger {
 			};
 			self.payouts.insert(id, payout);
 		}
-		Ok(Output::WithdrawAnswered {
+		Output::WithdrawAnswered {
 			id,
 			account: *who,
 			asset,
-			requested: amount,
+			requested,
 			paid,
-		})
+		}
 	}
+}
 
-	/// The `ReleaseFor` for what the free balance lacks, to the lowest group above `asked` that
-	/// may hold some of the asset for the account. `None` if nothing is missing or no such group
-	/// is left.
-	fn next_ask(
-		&self,
-		id: WithdrawId,
-		who: &AccountId,
-		asset: AssetKind,
-		amount: u128,
-		asked: Option<GroupId>,
-	) -> Option<Outbound> {
-		let need = amount
-			.checked_sub(self.available.get(who, asset))
-			.filter(|need| *need > 0)?;
-		let to = self
-			.groups_that_may_hold(who, asset)
-			.filter(|group| asked.is_none_or(|asked| *group > asked))
-			.min()?;
-		Some(Outbound {
-			to,
-			message: Message::ReleaseFor {
-				withdraw_id: id,
-				account: *who,
-				asset,
-				need,
-			},
-		})
-	}
+/// What becomes of a withdraw request.
+enum Reply {
+	/// It waits for this group.
+	Ask(Outbound),
+	/// It is answered.
+	Answer(Output),
+}
 
-	/// The groups of the markets that trade `asset` and in which `who` has open legs. The ledger
-	/// does not know which side a leg is on. A group may come more than once.
-	fn groups_that_may_hold(
-		&self,
-		who: &AccountId,
-		asset: AssetKind,
-	) -> impl Iterator<Item = GroupId> + '_ {
-		self.open_legs
-			.range((*who, MarketId::MIN)..=(*who, MarketId::MAX))
-			.map(|((_, market), _)| *market)
-			.filter(move |market| {
-				let config = self.markets.get(market);
-				config.is_some_and(|config| config.base == asset || config.quote == asset)
-			})
-			.map(|market| self.config.routes.group_of(market))
-	}
+/// The lowest group above `asked` that may hold some of `asset` for the account of `row`: one of a
+/// market that trades it and in which the account has open legs. The ledger does not know which
+/// side a leg is on.
+fn next_group(
+	row: &Row,
+	markets: &BTreeMap<MarketId, MarketConfig>,
+	routes: &Routes,
+	asset: AssetKind,
+	asked: Option<GroupId>,
+) -> Option<GroupId> {
+	row.legs
+		.iter()
+		.map(|(market, _)| market)
+		.filter(|market| {
+			let config = markets.get(market);
+			config.is_some_and(|config| config.base == asset || config.quote == asset)
+		})
+		.map(|market| routes.group_of(market))
+		.filter(|group| asked.is_none_or(|asked| *group > asked))
+		.min()
 }

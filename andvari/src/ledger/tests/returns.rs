@@ -62,7 +62,7 @@ fn credits_and_closed_apply_with_the_watermark() {
 	};
 	assert_eq!(h.ledger.receive(&returns), Ok(Step::default()));
 	assert_eq!(h.ledger.open_legs(&acct(1), 0), 0);
-	assert!(h.ledger.open_legs.is_empty(), "no zero is stored");
+	assert_eq!(h.ledger.rows.legs().count(), 0, "no zero is stored");
 	assert_eq!(h.ledger.applied(1), 8);
 	assert_eq!(h.ledger.last_seq(), seq);
 	// Each group has its own watermark.
@@ -241,6 +241,7 @@ fn received(ledger: &Ledger, seq: Seq, returns: &[Return]) -> Result<Step, Ledge
 		.and_then(|run| run.map_or(Ok(Step::default()), |run| packed.receive(&run)));
 	assert_eq!(answer, expected, "{returns:?}");
 	assert_eq!(direct, packed, "{returns:?}");
+	direct.rows.assert_tidy();
 	if answer.is_err() {
 		assert_eq!(direct, *ledger, "an error changes nothing");
 	}
@@ -325,8 +326,8 @@ fn the_returns_of_one_record_apply_like_a_run() {
 fn a_late_error_leaves_no_trace_of_the_entries_before_it() {
 	let mut ledger = legs_in_two_markets();
 	ledger
-		.available
-		.credit(&acct(3), BASE, u128::MAX)
+		.rows
+		.change(&acct(3), |row| row.credit(BASE, u128::MAX))
 		.expect("fits");
 	// Stored: 5 quote of account 1. Not stored: its base, and any balance of account 2.
 	let credits = [

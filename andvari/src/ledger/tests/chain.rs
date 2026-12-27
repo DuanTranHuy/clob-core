@@ -389,13 +389,13 @@ fn withdraw_rejected_and_batch_settled_only_move_the_cursor() {
 	};
 	let mut h = Harness::listed();
 	h.deposit(acct(1), QUOTE, 10_000);
-	let available = h.ledger.available.clone();
+	let rows = h.ledger.rows.clone();
 	h.apply(marker(8, 2));
 	assert_eq!(h.apply(Input::WithdrawRejected { id: 3 }), Step::default());
 	assert_eq!(cursor(&h).seen, 1);
 	assert_eq!(h.apply(settled.clone()), Step::default());
 	assert!(cursor(&h).is_complete());
-	assert_eq!(h.ledger.available, available);
+	assert_eq!(h.ledger.rows, rows);
 	// Without a marker they apply the same way and count nothing.
 	let mut plain = Harness::listed();
 	assert_eq!(

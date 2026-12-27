@@ -2,7 +2,8 @@
 //! checks, the debit, and the message that carries the funds. Checks that need the book are the
 //! matcher's.
 
-use super::{nonces::fresh_nonce, Ledger, LedgerError, Outbound, Step};
+use super::{Ledger, LedgerError, Outbound, Step};
+use crate::rows::Row;
 use clob_engine_core::{
 	lock::{
 		lock_of, order_funds, order_is_well_formed, stop_is_well_formed, stop_lock, OrderFunds,
@@ -37,6 +38,29 @@ struct Wanted {
 	amount: Option<u128>,
 }
 
+impl Wanted {
+	/// What to take from `row`, whose balance must cover it. Nothing is taken yet.
+	fn out_of(self, row: &Row) -> Result<Funds, RejectReason> {
+		let Wanted { asset, amount } = self;
+		let free = row.free(asset);
+		let affordable = amount.map_or(free > 0, |amount| amount <= free);
+		if !affordable {
+			return Err(RejectReason::InsufficientBalance);
+		}
+		let amount = amount.unwrap_or(free);
+		Ok(Funds { asset, amount })
+	}
+}
+
+/// The answer to a cancel-all that is refused. It does not say that the nonce was used.
+fn cancel_all_rejected(cancel: &CancelAll, reason: RejectReason) -> Output {
+	Output::CancelRejected {
+		account: cancel.account,
+		target: CancelTarget::Nonce(cancel.nonce),
+		reason: (reason != RejectReason::NonceReused).then_some(reason),
+	}
+}
+
 /// The `(base, quote)` to attach to `amend`: of each asset what the amended order would lock if
 /// it were on that asset's side, or all that is free if that is less.
 ///
@@ -66,10 +90,7 @@ impl Ledger {
 	/// How many orders and stops of `account` in `market` were sent to the matcher and are not
 	/// reported finished yet.
 	pub fn open_legs(&self, account: &AccountId, market: MarketId) -> u32 {
-		self.open_legs
-			.get(&(*account, market))
-			.copied()
-			.unwrap_or_default()
+		self.rows.get(account).map_or(0, |row| row.legs(market))
 	}
 
 	/// Why an input `signer` signed for `account` would be refused at `now` before its nonce is
@@ -88,19 +109,10 @@ impl Ledger {
 	/// would spend its nonce and cancel. A rejected cancel-all changes nothing, so it needs no
 	/// record.
 	pub fn cancel_all_rejection(&self, now: Timestamp, cancel: &CancelAll) -> Option<Output> {
-		let checked = self
-			.check_signer(&cancel.account, &cancel.signer, now)
-			.and_then(|()| self.check_nonce(&cancel.account, &cancel.signer, cancel.nonce, now));
-		let reason = match checked {
-			Ok(()) => return None,
-			Err(RejectReason::NonceReused) => None,
-			Err(reason) => Some(reason),
-		};
-		Some(Output::CancelRejected {
-			account: cancel.account,
-			target: CancelTarget::Nonce(cancel.nonce),
-			reason,
-		})
+		self.check_signer(&cancel.account, &cancel.signer, now)
+			.and_then(|()| self.check_nonce(&cancel.account, &cancel.signer, cancel.nonce, now))
+			.err()
+			.map(|reason| cancel_all_rejected(cancel, reason))
 	}
 
 	/// Debits what `order` needs, counts an open leg, and sends the order with its funds to the
@@ -156,8 +168,7 @@ impl Ledger {
 	/// holds the first of the checks between the nonce and the funds that failed; it counts only
 	/// if the nonce is fresh.
 	///
-	/// The window, the balance, and the leg count are each found once and written at the end, when
-	/// nothing can fail any more.
+	/// The account's row is found once and written at the end, when nothing can fail any more.
 	fn place(
 		&mut self,
 		now: Timestamp,
@@ -172,44 +183,32 @@ impl Ledger {
 			nonce,
 			signer,
 		} = placement;
-		let fresh = self
-			.check_signer(&account, signer, now)
-			.and_then(|()| fresh_nonce(&mut self.nonces, &account, signer, nonce, now));
-		let fresh = match fresh {
-			Ok(fresh) => fresh,
-			Err(reason) => {
-				step.outputs.push(order_rejected(account, nonce, reason));
-				return Ok(());
+		if let Err(reason) = self.check_signer(&account, signer, now) {
+			step.outputs.push(order_rejected(account, nonce, reason));
+			return Ok(());
+		}
+		let sent = self.rows.change(&account, |row| {
+			if let Err(reason) = row.check_nonce(signer, nonce, now) {
+				return Ok(Err(reason));
 			}
-		};
-		let funded = wanted.and_then(|Wanted { asset, amount }| {
-			let free = self.available.free(&account, asset);
-			let affordable = amount.map_or(free.amount() > 0, |amount| amount <= free.amount());
-			if !affordable {
-				return Err(RejectReason::InsufficientBalance);
+			let funds = wanted.and_then(|wanted| wanted.out_of(row));
+			if let Ok(Funds { asset, amount }) = funds {
+				let legs = row.legs(market);
+				let legs = legs.checked_add(1).ok_or(LedgerError::Overflow)?;
+				// Cannot fail: it takes at most what is free.
+				row.debit(asset, amount)?;
+				row.set_legs(market, legs);
 			}
-			let amount = amount.unwrap_or(free.amount());
-			Ok((free, Funds { asset, amount }))
-		});
-		let (free, funds) = match funded {
-			Ok(funded) => funded,
-			Err(reason) => {
-				fresh.spend();
-				step.outputs.push(order_rejected(account, nonce, reason));
-				return Ok(());
-			}
-		};
-		// Only a count that is stored can overflow, so an error leaves no zero behind.
-		let legs = self.open_legs.entry((account, market)).or_insert(0);
-		let more = legs.checked_add(1).ok_or(LedgerError::Overflow)?;
-		// Cannot fail: it takes at most what is free.
-		free.debit(funds.amount)?;
-		fresh.spend();
-		*legs = more;
-		step.messages.push(Outbound {
-			to: self.config.routes.group_of(market),
-			message: message(funds),
-		});
+			row.spend_nonce(nonce);
+			Ok::<_, LedgerError>(funds)
+		})?;
+		match sent {
+			Ok(funds) => step.messages.push(Outbound {
+				to: self.config.routes.group_of(market),
+				message: message(funds),
+			}),
+			Err(reason) => step.outputs.push(order_rejected(account, nonce, reason)),
+		}
 		Ok(())
 	}
 
@@ -230,47 +229,47 @@ impl Ledger {
 			nonce: amend.nonce,
 			reason,
 		};
-		let signed = self
-			.check_signer(&amend.account, &amend.signer, now)
-			.and_then(|()| self.check_nonce(&amend.account, &amend.signer, amend.nonce, now));
-		if let Err(reason) = signed {
+		if let Err(reason) = self.check_signer(&amend.account, &amend.signer, now) {
 			step.outputs.push(rejected(reason));
 			return Ok(());
 		}
-		let config = match self.amendable(now, amend) {
-			Ok(config) => *config,
-			Err(reason) => {
-				self.spend_nonce(&amend.account, amend.nonce);
-				step.outputs.push(rejected(reason));
-				return Ok(());
+		let config = self.tradable(now, amend.expiry, amend.market).copied();
+		let sent = self.rows.change(&amend.account, |row| {
+			if let Err(reason) = row.check_nonce(&amend.signer, amend.nonce, now) {
+				return Ok(Err(reason));
 			}
-		};
-		let free = |asset| self.available.get(&amend.account, asset);
-		let (base, quote) = amend_funds(&config, amend, free(config.base), free(config.quote));
-		// Neither debit can fail: each takes at most what is free, and a valid market has two
-		// distinct assets.
-		self.available.debit(&amend.account, config.base, base)?;
-		self.available.debit(&amend.account, config.quote, quote)?;
-		self.spend_nonce(&amend.account, amend.nonce);
-		step.messages.push(Outbound {
-			to: self.config.routes.group_of(amend.market),
-			message: Message::Amend {
-				amend: *amend,
-				base,
-				quote,
-			},
-		});
-		Ok(())
-	}
-
-	/// The market's rules if `amend` may go to the matcher. Without an open leg there is no
-	/// order to amend.
-	fn amendable(&self, now: Timestamp, amend: &Amend) -> Result<&MarketConfig, RejectReason> {
-		let config = self.tradable(now, amend.expiry, amend.market)?;
-		if self.open_legs(&amend.account, amend.market) == 0 {
-			return Err(RejectReason::UnknownOrder);
+			// Without an open leg there is no order to amend.
+			let config = config.and_then(|config| match row.legs(amend.market) {
+				0 => Err(RejectReason::UnknownOrder),
+				_ => Ok(config),
+			});
+			let funds = match config {
+				Ok(config) => {
+					let (free_base, free_quote) = (row.free(config.base), row.free(config.quote));
+					let (base, quote) = amend_funds(&config, amend, free_base, free_quote);
+					// Neither debit can fail: each takes at most what is free, and a valid market
+					// has two distinct assets.
+					row.debit(config.base, base)?;
+					row.debit(config.quote, quote)?;
+					Ok((base, quote))
+				}
+				Err(reason) => Err(reason),
+			};
+			row.spend_nonce(amend.nonce);
+			Ok::<_, LedgerError>(funds)
+		})?;
+		match sent {
+			Ok((base, quote)) => step.messages.push(Outbound {
+				to: self.config.routes.group_of(amend.market),
+				message: Message::Amend {
+					amend: *amend,
+					base,
+					quote,
+				},
+			}),
+			Err(reason) => step.outputs.push(rejected(reason)),
 		}
-		Ok(config)
+		Ok(())
 	}
 
 	/// The checks every input that can trade starts with, after its nonce: the signature has
@@ -359,18 +358,28 @@ impl Ledger {
 	/// ascending group id. With no such leg the ledger answers `CancelledAll` with `count = 0`.
 	/// Allowed in every mode, like `cancel_order`.
 	pub(super) fn cancel_all(&mut self, now: Timestamp, cancel: &CancelAll, step: &mut Step) {
-		if let Some(rejected) = self.cancel_all_rejection(now, cancel) {
-			step.outputs.push(rejected);
-			return;
-		}
-		self.spend_nonce(&cancel.account, cancel.nonce);
-		let groups: BTreeSet<_> = self
-			.open_legs
-			.range((cancel.account, MarketId::MIN)..=(cancel.account, MarketId::MAX))
-			.map(|((_, market), _)| *market)
-			.filter(|market| cancel.market.is_none_or(|scope| scope == *market))
-			.map(|market| self.config.routes.group_of(market))
-			.collect();
+		let groups = self
+			.check_signer(&cancel.account, &cancel.signer, now)
+			.and_then(|()| {
+				let routes = &self.config.routes;
+				self.rows.change(&cancel.account, |row| {
+					row.check_nonce(&cancel.signer, cancel.nonce, now)?;
+					row.spend_nonce(cancel.nonce);
+					let markets = row.legs.iter().map(|(market, _)| market);
+					let in_scope =
+						markets.filter(|market| cancel.market.is_none_or(|scope| scope == *market));
+					Ok(in_scope
+						.map(|market| routes.group_of(market))
+						.collect::<BTreeSet<_>>())
+				})
+			});
+		let groups = match groups {
+			Ok(groups) => groups,
+			Err(reason) => {
+				step.outputs.push(cancel_all_rejected(cancel, reason));
+				return;
+			}
+		};
 		if groups.is_empty() {
 			step.outputs.push(Output::CancelledAll {
 				account: cancel.account,

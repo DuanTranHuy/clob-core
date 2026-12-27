@@ -1,9 +1,8 @@
 //! Using up a nonce: every signed input but `CancelOrder` does it here, after its signer check.
 
 use super::Ledger;
-use crate::nonce::NonceWindow;
+use crate::rows::Row;
 use clob_engine_core::{AccountId, RejectReason, Signer, Timestamp};
-use std::collections::{btree_map::Entry, BTreeMap};
 
 /// How far ahead of the record's timestamp a nonce the wallet signed may be: a day, in
 /// milliseconds.
@@ -21,8 +20,11 @@ impl Ledger {
 		nonce: u64,
 		now: Timestamp,
 	) -> Result<(), RejectReason> {
-		fresh_nonce(&mut self.nonces, account, signer, nonce, now)?.spend();
-		Ok(())
+		self.rows.change(account, |row| {
+			row.check_nonce(signer, nonce, now)?;
+			row.spend_nonce(nonce);
+			Ok(())
+		})
 	}
 
 	/// What `use_nonce` would answer.
@@ -33,12 +35,10 @@ impl Ledger {
 		nonce: u64,
 		now: Timestamp,
 	) -> Result<(), RejectReason> {
-		check_window(self.nonces.get(account), signer, nonce, now)
-	}
-
-	/// Uses up a nonce that `check_nonce` passed.
-	pub(super) fn spend_nonce(&mut self, account: &AccountId, nonce: u64) {
-		self.nonces.entry(*account).or_default().record(nonce);
+		match self.rows.get(account) {
+			Some(row) => row.check_nonce(signer, nonce, now),
+			None => Row::default().check_nonce(signer, nonce, now),
+		}
 	}
 
 	/// Whether the ledger knows `account`: it has a free balance, or has spent a nonce. A
@@ -48,55 +48,32 @@ impl Ledger {
 	///
 	/// Money that orders hold is not seen here; placing them spent a nonce.
 	pub fn has_account(&self, account: &AccountId) -> bool {
-		self.nonces.contains_key(account) || self.available.holds_any(account)
+		let row = self.rows.get(account);
+		row.is_some_and(|row| row.window.is_some() || !row.free.is_empty())
 	}
 }
 
-/// A nonce that may be spent, with the place of its account's window, found once. Dropping it
-/// spends nothing.
-pub(super) struct FreshNonce<'a> {
-	window: Entry<'a, AccountId, NonceWindow>,
-	nonce: u64,
-}
-
-impl FreshNonce<'_> {
-	/// Uses the nonce up.
-	pub(super) fn spend(self) {
-		self.window.or_default().record(self.nonce);
+impl Row {
+	/// The nonce rule: `nonce` is not too far ahead of `now` for `signer`, and is fresh in the
+	/// account's window, if it has one.
+	pub(super) fn check_nonce(
+		&self,
+		signer: &Signer,
+		nonce: u64,
+		now: Timestamp,
+	) -> Result<(), RejectReason> {
+		check_lead(signer, nonce, now)?;
+		let window = self.window.as_ref();
+		if window.is_some_and(|window| !window.is_fresh(nonce)) {
+			return Err(RejectReason::NonceReused);
+		}
+		Ok(())
 	}
-}
 
-/// `nonce` if `signer` may use it, with the answer of `Ledger::check_nonce` if not. It takes only
-/// the windows, so the rest of the ledger can be looked at before the nonce is spent.
-pub(super) fn fresh_nonce<'a>(
-	windows: &'a mut BTreeMap<AccountId, NonceWindow>,
-	account: &AccountId,
-	signer: &Signer,
-	nonce: u64,
-	now: Timestamp,
-) -> Result<FreshNonce<'a>, RejectReason> {
-	let window = windows.entry(*account);
-	let used = match &window {
-		Entry::Occupied(window) => Some(window.get()),
-		Entry::Vacant(_) => None,
-	};
-	check_window(used, signer, nonce, now)?;
-	Ok(FreshNonce { window, nonce })
-}
-
-/// The nonce rule: `nonce` is not too far ahead of `now` for `signer`, and is fresh in the
-/// account's `window`, if it has one.
-fn check_window(
-	window: Option<&NonceWindow>,
-	signer: &Signer,
-	nonce: u64,
-	now: Timestamp,
-) -> Result<(), RejectReason> {
-	check_lead(signer, nonce, now)?;
-	if window.is_some_and(|window| !window.is_fresh(nonce)) {
-		return Err(RejectReason::NonceReused);
+	/// Uses up a nonce that `check_nonce` passed.
+	pub(super) fn spend_nonce(&mut self, nonce: u64) {
+		self.window.get_or_insert_default().record(nonce);
 	}
-	Ok(())
 }
 
 /// A full window refuses every nonce below its lowest. Without this check a few hundred nonces

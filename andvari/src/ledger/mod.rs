@@ -16,13 +16,13 @@ pub use agents::AgentGrant;
 pub use chain::ChainCursor;
 pub use withdraw::{Payout, Waiting};
 
-use crate::{nonce::NonceWindow, Available, Input, Record, Routes, MATCHER_GROUP};
+use crate::{rows::Rows, Available, Input, Record, Routes, MATCHER_GROUP};
 use clob_engine_core::{
 	hash::keccak256, market::MarketFault, AccountId, AgentId, BalanceError, EngineMode, GroupId,
 	Message, Output, Timestamp,
 };
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Root, Seq, WithdrawId};
-use scale_codec::Encode;
+use scale_codec::{Encode, Output as Sink};
 use std::collections::BTreeMap;
 
 /// How a ledger is set up. It is configuration of the journal, not state: it changes results,
@@ -213,7 +213,7 @@ pub enum LedgerError {
 
 /// The whole ledger state. Every collection is ordered, so the SCALE encoding, and therefore
 /// `state_hash`, depends only on the state, never on history or hashing seeds.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
 	last_seq: Seq,
 	last_timestamp: Timestamp,
@@ -222,12 +222,9 @@ pub struct Ledger {
 	treasury: Option<AccountId>,
 	fee_account: Option<AccountId>,
 	markets: BTreeMap<MarketId, MarketConfig>,
-	available: Available,
-	nonces: BTreeMap<AccountId, NonceWindow>,
+	/// The free balances, the open legs, and the used nonces of every account.
+	rows: Rows,
 	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
-	/// Orders and stops sent to a matcher that it has not reported finished, per
-	/// `(account, market)`. Zero counts are not stored.
-	open_legs: BTreeMap<(AccountId, MarketId), u32>,
 	/// The last matcher record whose returns are applied, per group.
 	applied: BTreeMap<GroupId, Seq>,
 	chain: Option<ChainCursor>,
@@ -237,8 +234,58 @@ pub struct Ledger {
 	waiting: BTreeMap<WithdrawId, Waiting>,
 	/// Configuration, not state: left out of the encoding (and of `state_hash`). Whoever
 	/// replays the records sets it with `with_config`.
-	#[codec(skip)]
 	config: LedgerConfig,
+}
+
+/// The rows are written as three maps: the free balances by `(account, asset)`, the nonce windows
+/// by account, and, after the agent grants, the open legs by `(account, market)`.
+impl Encode for Ledger {
+	fn size_hint(&self) -> usize {
+		[
+			self.last_seq.size_hint(),
+			self.last_timestamp.size_hint(),
+			self.epoch.size_hint(),
+			self.mode.size_hint(),
+			self.treasury.size_hint(),
+			self.fee_account.size_hint(),
+			self.markets.size_hint(),
+			self.rows.size_hint(),
+			self.agents.size_hint(),
+			self.applied.size_hint(),
+			self.chain.size_hint(),
+			self.payouts.size_hint(),
+			self.waiting.size_hint(),
+		]
+		.into_iter()
+		.fold(0, usize::saturating_add)
+	}
+
+	fn encode_to<O: Sink + ?Sized>(&self, dest: &mut O) {
+		// Names every field, so that a new one cannot be forgotten here.
+		let Ledger {
+			last_seq,
+			last_timestamp,
+			epoch,
+			mode,
+			treasury,
+			fee_account,
+			markets,
+			rows,
+			agents,
+			applied,
+			chain,
+			payouts,
+			waiting,
+			config: _,
+		} = self;
+		(last_seq, last_timestamp, epoch, mode).encode_to(dest);
+		(treasury, fee_account, markets).encode_to(dest);
+		rows.encode_balances(dest);
+		rows.encode_windows(dest);
+		agents.encode_to(dest);
+		rows.encode_legs(dest);
+		(applied, chain, payouts, waiting).encode_to(dest);
+	}
 }
 
 impl Ledger {
@@ -334,7 +381,7 @@ impl Ledger {
 			Input::Withdrawn { id } => self.withdrawn(*id)?,
 			Input::WithdrawFailed { id } => self.withdraw_failed(*id)?,
 			Input::WithdrawRejected { id } => self.withdraw_rejected(*id)?,
-			Input::ChainBlock { number, .. } => step = self.end_waits(*number)?,
+			Input::ChainBlock { number, .. } => step = self.end_waits(*number),
 			Input::Returns(returns) => step = self.receive(returns)?,
 			Input::EmergencyWithdrawn { who, asset, .. } => {
 				self.emergency_withdrawn(who, *asset)?;
@@ -386,12 +433,12 @@ impl Ledger {
 
 	/// The free balance of `account` in `asset`; zero if none.
 	pub fn available(&self, account: &AccountId, asset: AssetKind) -> u128 {
-		self.available.get(account, asset)
+		self.balances().get(account, asset)
 	}
 
 	/// Every free balance.
-	pub fn balances(&self) -> &Available {
-		&self.available
+	pub fn balances(&self) -> Available<'_> {
+		Available::new(&self.rows)
 	}
 
 	/// The rules of market `id`, if listed.

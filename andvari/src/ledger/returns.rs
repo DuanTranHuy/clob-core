@@ -1,10 +1,10 @@
 //! `Returns`: what the matchers send back, applied once per matcher record.
 
 use super::{Ledger, LedgerError, Step};
-use crate::Returns;
+use crate::{rows::Row, Returns};
 use clob_engine_core::{AccountId, BalanceError, GroupId, Return};
-use clob_primitives::{MarketId, Seq};
-use std::collections::{btree_map::Entry, BTreeMap};
+use clob_primitives::Seq;
+use std::collections::BTreeMap;
 
 impl Ledger {
 	/// The seq of the last record of matcher group `from` whose returns are applied; 0 before
@@ -34,7 +34,7 @@ impl Ledger {
 		for (account, asset, amount) in &returns.credits {
 			let balance = balances
 				.entry((*account, *asset))
-				.or_insert_with(|| self.available.get(account, *asset));
+				.or_insert_with(|| self.available(account, *asset));
 			*balance = balance.checked_add(*amount).ok_or(BalanceError::Overflow)?;
 		}
 		let mut legs = BTreeMap::new();
@@ -52,48 +52,74 @@ impl Ledger {
 				})?;
 		}
 		for ((account, asset), balance) in balances {
-			self.available.set(&account, asset, balance);
+			self.rows
+				.change(&account, |row| row.set_free(asset, balance));
 		}
-		for (key, open) in legs {
-			self.set_open_legs(key, open);
+		for ((account, market), open) in legs {
+			self.rows.change(&account, |row| row.set_legs(market, open));
 		}
 		self.applied.insert(returns.from, returns.last);
-		self.released(&returns.released)
+		Ok(self.released(&returns.released))
 	}
 
 	/// Does what [`Returns::from_run`] and `receive` do with what group `from` returned for its
 	/// one record `seq`, and answers the same, errors included. `Fused` calls it for every
-	/// record. A matcher names each key once, so no entry depends on another. Each is checked and
-	/// written where it lies, and if one fails, the ones before it are taken back. Entries in any
-	/// other order take the long way.
+	/// record. A matcher names each key once and in order, so all entries of an account can be
+	/// checked and written where they lie, in one walk to its row. If one does not fit, all before
+	/// it are taken back and the long way finds the answer. Entries in any other order take the
+	/// long way at once.
 	pub(crate) fn receive_record(
 		&mut self,
 		from: GroupId,
 		seq: Seq,
 		returns: &[Return],
 	) -> Result<Step, LedgerError> {
-		if !is_in_order(returns) {
-			let run = Returns::from_run(from, seq, seq, returns.iter().copied())?;
-			return run.map_or_else(|| Ok(Step::default()), |run| self.receive(&run));
-		}
-		let Some(last) = returns.last() else {
-			return Ok(Step::default());
-		};
-		self.check_newer(from, seq)?;
-		for (at, item) in returns.iter().enumerate() {
-			if let Err(error) = self.take(item) {
-				let (taken, _) = returns.split_at(at);
-				for item in taken {
-					self.give_back(item)?;
-				}
-				return Err(error);
+		if is_in_order(returns) {
+			let Some(last) = returns.last() else {
+				return Ok(Step::default());
+			};
+			self.check_newer(from, seq)?;
+			if self.take_all(returns)? {
+				self.applied.insert(from, seq);
+				return Ok(match last {
+					Return::Released { withdraw_id } => self.released(&[*withdraw_id]),
+					_ => Step::default(),
+				});
 			}
 		}
-		self.applied.insert(from, seq);
-		match last {
-			Return::Released { withdraw_id } => self.released(&[*withdraw_id]),
-			_ => Ok(Step::default()),
+		let run = Returns::from_run(from, seq, seq, returns.iter().copied())?;
+		run.map_or_else(|| Ok(Step::default()), |run| self.receive(&run))
+	}
+
+	/// Applies `returns`, which are in order, or says `false` and leaves everything as it was.
+	///
+	/// The credits and the closed legs are each sorted by account, so the two are read side by
+	/// side, account by account. That is not the order in which they are checked for an error, so
+	/// it does not say which one failed.
+	fn take_all(&mut self, returns: &[Return]) -> Result<bool, LedgerError> {
+		let is_credit = |item: &Return| matches!(item, Return::Credit { .. });
+		let (credits, others) = returns.split_at(returns.partition_point(is_credit));
+		let (mut credits_left, mut others_left) = (credits, others);
+		let mut fits = true;
+		while fits {
+			let next = [credits_left.first(), others_left.first()];
+			let Some(account) = next.into_iter().flatten().filter_map(account_of).min() else {
+				break;
+			};
+			fits = self.rows.change(&account, |row| {
+				take_of(&account, row, &mut credits_left)
+					&& take_of(&account, row, &mut others_left)
+			});
 		}
+		if !fits {
+			let taken = |all: &[Return], left: &[Return]| all.len().saturating_sub(left.len());
+			let credits = credits.iter().take(taken(credits, credits_left));
+			let others = others.iter().take(taken(others, others_left));
+			for item in credits.chain(others) {
+				self.give_back(item)?;
+			}
+		}
+		Ok(fits)
 	}
 
 	/// Refuses returns of `from` that start at `first` if that record is applied already.
@@ -109,82 +135,68 @@ impl Ledger {
 		Ok(())
 	}
 
-	/// Applies one credit or closed leg count. On an error nothing changes.
-	fn take(&mut self, item: &Return) -> Result<(), LedgerError> {
-		match item {
-			Return::Credit {
-				account,
-				asset,
-				amount,
-			} => self.available.credit(account, *asset, *amount)?,
-			Return::Closed {
-				account,
-				market,
-				legs,
-			} => self.close_legs(account, *market, *legs)?,
-			Return::Released { .. } => {}
-		}
-		Ok(())
-	}
-
-	/// Undoes `take`. It cannot fail right after it, since both sums were there before. A balance
-	/// or a count that was not stored is not stored again.
+	/// Undoes `take`. It cannot fail after it, since both sums were there before. A balance, a
+	/// count, or a row that was not stored is not stored again.
 	fn give_back(&mut self, item: &Return) -> Result<(), LedgerError> {
 		match item {
 			Return::Credit {
 				account,
 				asset,
 				amount,
-			} => self.available.debit(account, *asset, *amount)?,
+			} => self
+				.rows
+				.change(account, |row| row.debit(*asset, *amount))?,
 			Return::Closed {
 				account,
 				market,
 				legs,
-			} => {
-				let open = self.open_legs(account, *market).checked_add(*legs);
-				self.set_open_legs((*account, *market), open.ok_or(LedgerError::Overflow)?);
-			}
+			} => self.rows.change(account, |row| {
+				let open = row.legs(*market).checked_add(*legs);
+				row.set_legs(*market, open.ok_or(LedgerError::Overflow)?);
+				Ok::<_, LedgerError>(())
+			})?,
 			Return::Released { .. } => {}
 		}
 		Ok(())
 	}
+}
 
-	/// Takes `closed` legs off the open ones. On an error nothing changes.
-	fn close_legs(
-		&mut self,
-		account: &AccountId,
-		market: MarketId,
-		closed: u32,
-	) -> Result<(), LedgerError> {
-		let too_many = |open| LedgerError::TooManyClosed {
-			account: *account,
-			market,
-			open,
-			closed,
-		};
-		match self.open_legs.entry((*account, market)) {
-			Entry::Occupied(mut entry) => {
-				let open = *entry.get();
-				let left = open.checked_sub(closed).ok_or_else(|| too_many(open))?;
-				if left == 0 {
-					entry.remove();
-				} else {
-					entry.insert(left);
-				}
-				Ok(())
-			}
-			Entry::Vacant(_) if closed == 0 => Ok(()),
-			Entry::Vacant(_) => Err(too_many(0)),
-		}
+/// The account of a credit or a closed leg count.
+fn account_of(item: &Return) -> Option<AccountId> {
+	match item {
+		Return::Credit { account, .. } | Return::Closed { account, .. } => Some(*account),
+		Return::Released { .. } => None,
 	}
+}
 
-	/// Replaces the count of open legs. A zero is not stored.
-	fn set_open_legs(&mut self, key: (AccountId, MarketId), open: u32) {
-		if open == 0 {
-			self.open_legs.remove(&key);
-		} else {
-			self.open_legs.insert(key, open);
+/// Applies the entries at the front of `items` that are of `account` to its `row` and takes them
+/// off `items`. Stops at one that does not fit and says `false`; that one changes nothing.
+fn take_of(account: &AccountId, row: &mut Row, items: &mut &[Return]) -> bool {
+	while let Some((item, rest)) = items.split_first() {
+		if account_of(item) != Some(*account) {
+			break;
 		}
+		if !take(row, item) {
+			return false;
+		}
+		*items = rest;
+	}
+	true
+}
+
+/// Applies one credit or closed leg count to the row of its account. If it does not fit, nothing
+/// changes and the answer is `false`.
+fn take(row: &mut Row, item: &Return) -> bool {
+	match item {
+		Return::Credit { asset, amount, .. } => row.credit(*asset, *amount).is_ok(),
+		Return::Closed { market, legs, .. } => match row.legs(*market).checked_sub(*legs) {
+			Some(left) => {
+				row.set_legs(*market, left);
+				true
+			}
+			None => false,
+		},
+		Return::Released { .. } => true,
 	}
 }
 

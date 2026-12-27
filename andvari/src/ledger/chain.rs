@@ -104,10 +104,11 @@ impl Ledger {
 		let treasury = self.treasury.ok_or(LedgerError::TreasuryUnset)?;
 		// A valid market has two distinct assets, so checking the quote credit first makes
 		// the pair apply whole or not at all.
-		self.available
-			.after_credit(&treasury, config.quote, credited.1)?;
-		self.available.credit(&treasury, config.base, credited.0)?;
-		self.available.credit(&treasury, config.quote, credited.1)?;
+		self.rows.change(&treasury, |row| {
+			row.after_credit(config.quote, credited.1)?;
+			row.credit(config.base, credited.0)?;
+			row.credit(config.quote, credited.1)
+		})?;
 		self.markets.insert(id, *config);
 		Ok(())
 	}
@@ -133,7 +134,7 @@ impl Ledger {
 		asset: AssetKind,
 		amount: u128,
 	) -> Result<(), LedgerError> {
-		self.available.credit(who, asset, amount)?;
+		self.rows.change(who, |row| row.credit(asset, amount))?;
 		Ok(())
 	}
 

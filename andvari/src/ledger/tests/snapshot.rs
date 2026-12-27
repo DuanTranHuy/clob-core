@@ -69,7 +69,7 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 		(
 			"no legs, or legs in a market that is not listed, are stored",
 			|l| {
-				l.open_legs.insert((acct(2), 0), 0);
+				l.rows.change(&acct(2), |row| row.legs.set(0, 0));
 			},
 		),
 		("an account without agent grants is stored", |l| {
@@ -94,7 +94,9 @@ fn a_snapshot_of_an_impossible_state_is_refused() {
 		refused(&broken, why);
 	}
 	let mut broken = h.ledger.clone();
-	broken.nonces.insert(acct(2), Default::default());
+	broken
+		.rows
+		.change(&acct(2), |row| row.window = Some(Default::default()));
 	assert_eq!(
 		decode(&encode_ledger_snapshot(&broken), broken.last_seq),
 		Err("a nonce window is empty or too long")

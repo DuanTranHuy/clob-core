@@ -5,6 +5,7 @@ mod has_account;
 mod nonces;
 mod orders;
 mod returns;
+mod rows;
 mod snapshot;
 mod stops;
 mod withdraw;
@@ -100,7 +101,7 @@ impl Harness {
 	}
 
 	/// Every record any test applies also checks that an error leaves the ledger as it was, and
-	/// that a snapshot gives the same ledger back.
+	/// that a snapshot gives the same ledger back. No record leaves an empty row or a zero.
 	fn try_apply(&mut self, input: Input) -> Result<Step, LedgerError> {
 		let record = Record {
 			seq: self.seq + 1,
@@ -110,7 +111,9 @@ impl Harness {
 		let before = self.ledger.clone();
 		let step = self.ledger.apply(&record).inspect_err(|_| {
 			assert_eq!(self.ledger, before, "an error changes nothing");
+			self.ledger.rows.assert_tidy();
 		})?;
+		self.ledger.rows.assert_tidy();
 		assert_eq!(snapshot::restored(&self.ledger), self.ledger);
 		self.seq += 1;
 		self.now += 1;

@@ -2,8 +2,8 @@
 
 use super::{AgentGrant, ChainCursor, Ledger, LedgerConfig, Payout, Waiting};
 use crate::{
-	available::{Available, StoredAvailable},
 	nonce::NonceWindow,
+	rows::{Rows, StoredBalances, StoredLegs},
 };
 use clob_engine_core::{AccountId, AgentId, EngineMode, GroupId, Matcher, Timestamp};
 use clob_primitives::{AssetKind, Epoch, MarketConfig, MarketId, Seq, WithdrawId};
@@ -20,11 +20,11 @@ pub(crate) struct Stored {
 	treasury: Option<AccountId>,
 	fee_account: Option<AccountId>,
 	markets: BTreeMap<MarketId, MarketConfig>,
-	available: StoredAvailable,
+	balances: StoredBalances,
 	/// Each window as the nonces it lists.
 	nonces: BTreeMap<AccountId, Vec<u64>>,
 	agents: BTreeMap<AccountId, BTreeMap<AgentId, AgentGrant>>,
-	open_legs: BTreeMap<(AccountId, MarketId), u32>,
+	open_legs: StoredLegs,
 	applied: BTreeMap<GroupId, Seq>,
 	chain: Option<ChainCursor>,
 	payouts: BTreeMap<WithdrawId, Payout>,
@@ -42,9 +42,9 @@ impl Ledger {
 	/// Refuses a state no record could have left. The configuration is the default; set it
 	/// before the next record.
 	pub(crate) fn from_stored(stored: Stored) -> Result<Ledger, &'static str> {
-		let mut nonces = BTreeMap::new();
+		let mut windows = BTreeMap::new();
 		for (account, used) in stored.nonces {
-			nonces.insert(account, NonceWindow::from_stored(used)?);
+			windows.insert(account, NonceWindow::from_stored(used)?);
 		}
 		let ledger = Ledger {
 			last_seq: stored.last_seq,
@@ -54,10 +54,8 @@ impl Ledger {
 			treasury: stored.treasury,
 			fee_account: stored.fee_account,
 			markets: stored.markets,
-			available: Available::from_stored(stored.available)?,
-			nonces,
+			rows: Rows::from_stored(stored.balances, windows, stored.open_legs)?,
 			agents: stored.agents,
-			open_legs: stored.open_legs,
 			applied: stored.applied,
 			chain: stored.chain,
 			payouts: stored.payouts,
@@ -76,10 +74,8 @@ impl Ledger {
 		if self.agents.values().any(BTreeMap::is_empty) {
 			return Err("an account without agent grants is stored");
 		}
-		let open = |((_, market), legs): (&(AccountId, MarketId), &u32)| {
-			*legs > 0 && self.markets.contains_key(market)
-		};
-		if !self.open_legs.iter().all(open) {
+		let open = |((_, market), legs)| legs > 0 && self.markets.contains_key(&market);
+		if !self.rows.legs().all(open) {
 			return Err("no legs, or legs in a market that is not listed, are stored");
 		}
 		if self
@@ -122,12 +118,12 @@ impl Ledger {
 		}
 		let orders = matcher.open_orders().map(|o| (o.account, o.market));
 		let stops = matcher.open_stops().map(|s| (s.account, s.market));
-		let mut open: BTreeMap<(AccountId, MarketId), u32> = BTreeMap::new();
+		let mut open = StoredLegs::new();
 		for key in orders.chain(stops) {
 			let count = open.entry(key).or_insert(0);
 			*count = count.checked_add(1).ok_or("the open orders overflow")?;
 		}
-		if self.open_legs != open {
+		if !self.rows.legs().eq(open) {
 			return Err("the open legs are not the open orders and stops");
 		}
 		let orders = matcher.open_orders().map(|o| (o.account, o.nonce));
@@ -135,7 +131,7 @@ impl Ledger {
 		// A nonce that could still be used would give a second order the place of the first in the
 		// matcher's nonce index.
 		let spent = |(account, nonce): (AccountId, u64)| {
-			let window = self.nonces.get(&account);
+			let window = self.rows.get(&account).and_then(|row| row.window.as_ref());
 			window.is_some_and(|window| !window.is_fresh(nonce))
 		};
 		if !orders.chain(stops).all(spent) {
@@ -155,7 +151,7 @@ impl Ledger {
 	/// locked, or waiting as fees. Later records add these up.
 	fn check_supply(&self, matcher: &Matcher) -> Result<(), &'static str> {
 		let free = self
-			.available
+			.balances()
 			.iter()
 			.map(|(_, asset, amount)| (asset, amount));
 		let paid = self.payouts.values().map(|paid| (paid.asset, paid.amount));
